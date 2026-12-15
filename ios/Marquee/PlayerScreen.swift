@@ -342,7 +342,7 @@ final class PlayerModel: ObservableObject {
         // Playback
         add("State", isBuffering ? "Buffering" : (player.timeControlStatus == .playing ? "Playing" : "Paused"))
         if isLive {
-            add("Channel", liveChannel?.label)
+            add("Channel", liveChannel.map { $0.number.isEmpty ? $0.title : "\($0.number)  \($0.title)" })
         } else if now.isFinite {
             add("Position", "\(timeString(now)) / \(timeString(duration))")
         }

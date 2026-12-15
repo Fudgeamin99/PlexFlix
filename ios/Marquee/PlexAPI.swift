@@ -349,6 +349,29 @@ struct PlexServer {
         try await data("/library/parts/\(partID)", q, method: "PUT")
     }
 
+    /// What the server reports for this playback (transcoder decision, speed, bandwidth). Empty if not allowed or not found.
+    func sessionInfo(session: String) async -> [String: String] {
+        guard let d = try? await data("/status/sessions"),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let mc = obj["MediaContainer"] as? [String: Any] else { return [:] }
+        let metas = mc["Metadata"] as? [[String: Any]] ?? []
+        func dict(_ v: Any?) -> [String: Any]? { (v as? [String: Any]) ?? (v as? [[String: Any]])?.first }
+        let mine = metas.first { m in
+            (dict(m["Session"])?["id"] as? String) == session
+        } ?? metas.first { m in
+            (dict(m["Player"])?["machineIdentifier"] as? String) == PlexHeaders.clientID
+        }
+        guard let m = mine else { return [:] }
+        var out: [String: String] = [:]
+        func copy(_ d: [String: Any]?, prefix: String) {
+            for (k, v) in d ?? [:] where !(v is [Any]) && !(v is [String: Any]) { out[prefix + k] = "\(v)" }
+        }
+        copy(dict(m["TranscodeSession"]), prefix: "ts.")
+        copy(dict(m["Session"]), prefix: "session.")
+        copy(dict(m["Player"]), prefix: "player.")
+        return out
+    }
+
     func downloadURL(for item: PlexItem) -> URL? {
         guard let key = item.Media?.first?.Part?.first?.key else { return nil }
         return url(key, [URLQueryItem(name: "download", value: "1")], token: true)

@@ -410,6 +410,29 @@ class PlexServer(val conn: ServerConn) {
         return url("/video/:/transcode/universal/start.m3u8", q, token = true) to true
     }
 
+    /** What the server reports for this playback (transcoder decision, speed, bandwidth). Empty if not allowed or not found. */
+    suspend fun sessionInfo(session: String): Map<String, String> {
+        val mc = try {
+            mc("/status/sessions")
+        } catch (e: Exception) {
+            return emptyMap()
+        }
+        fun obj(o: JSONObject, k: String): JSONObject? = o.optJSONObject(k) ?: o.optJSONArray(k)?.optJSONObject(0)
+        val metas = mc.arr("Metadata")
+        val mine = metas.firstOrNull { obj(it, "Session")?.str("id") == session }
+            ?: metas.firstOrNull { obj(it, "Player")?.str("machineIdentifier") == PlexHeaders.clientId }
+            ?: return emptyMap()
+        val out = mutableMapOf<String, String>()
+        for ((key, prefix) in listOf("TranscodeSession" to "ts.", "Session" to "session.", "Player" to "player.")) {
+            val o = obj(mine, key) ?: continue
+            for (k in o.keys()) {
+                val v = o.opt(k)
+                if (v is String || v is Number || v is Boolean) out[prefix + k] = v.toString()
+            }
+        }
+        return out
+    }
+
     fun downloadUrl(item: Item): String? = item.partKey?.let { url(it, listOf("download" to "1"), token = true) }
 
     // ---------- Live TV ----------

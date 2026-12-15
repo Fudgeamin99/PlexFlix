@@ -96,6 +96,11 @@ struct PlexMedia: Codable {
     let videoCodec: String?
     let audioCodec: String?
     let videoResolution: String?
+    let bitrate: Int?
+    let audioChannels: Int?
+    let videoFrameRate: String?
+    let width: Int?
+    let height: Int?
     let Part: [PlexPart]?
 }
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -164,7 +165,10 @@ class PlaybackController(context: Context, private val app: AppState) {
     var volume by mutableStateOf(0.5f); private set
     var portrait by mutableStateOf(false); private set
     var showStats by mutableStateOf(false); private set
-    var stats by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
+    var stats by mutableStateOf<List<Pair<String, List<Pair<String, String>>>>>(emptyList()); private set
+    var statsPulse by mutableStateOf(false); private set
+    private var statsJob: Job? = null
+    private var serverInfo: Map<String, String> = emptyMap()
 
     private val audio = context.getSystemService(AudioManager::class.java)
     private var droppedFrames = 0L
@@ -277,47 +281,42 @@ class PlaybackController(context: Context, private val app: AppState) {
         poke()
     }
 
+    /** Stats refresh on their own 1-second timer and ask the server every 3 seconds. */
     fun toggleStats() {
         showStats = !showStats
-        if (showStats) refreshStats()
+        statsJob?.cancel()
+        if (showStats) {
+            statsJob = scope.launch {
+                var n = 0
+                while (isActive) {
+                    if (n % 3 == 0) api?.let { a -> serverInfo = runCatching { a.sessionInfo(session) }.getOrDefault(emptyMap()) }
+                    refreshStats()
+                    n++
+                    delay(1000)
+                }
+            }
+        }
         poke()
     }
 
     private fun refreshStats() {
-        val l = mutableListOf<Pair<String, String>>()
+        val sections = mutableListOf<Pair<String, List<Pair<String, String>>>>()
+        var rows = mutableListOf<Pair<String, String>>()
         fun add(k: String, v: String?) {
-            if (!v.isNullOrEmpty()) l.add(k to v)
+            if (!v.isNullOrEmpty()) rows.add(k to v)
         }
-        add("Stream", if (isLive) "Live TV (${if (isTranscode) "transcoded" else "direct"})" else badge)
-        api?.let {
-            add("Server", it.conn.name)
-            add("Address", android.net.Uri.parse(it.conn.baseUrl).host)
+        fun section(t: String) {
+            if (rows.isNotEmpty()) sections.add(t to rows)
+            rows = mutableListOf()
         }
-        item?.let { i ->
-            add(
-                "File",
-                listOfNotNull(i.container, i.videoCodec, i.videoResolution?.let { r -> if (r.toIntOrNull() != null) "${r}p" else r }, i.audioCodec)
-                    .joinToString(" · ") { it.uppercase() },
-            )
-        }
-        if (!isLive && quality.kbps != null) add("Quality limit", quality.label)
-        player.videoFormat?.let { f ->
-            val fps = if (f.frameRate > 0) " @ ${"%.2f".format(f.frameRate)} fps" else ""
-            if (f.width > 0) add("Picture", "${f.width}×${f.height}$fps")
-            add("Video codec", f.codecs ?: f.sampleMimeType)
-            if (f.bitrate != Format.NO_VALUE && f.bitrate > 0) add("Video bitrate", "%.1f Mbps".format(f.bitrate / 1_000_000.0))
-        }
-        add("Video decoder", videoDecoder)
-        player.audioFormat?.let { f ->
-            val ch = if (f.channelCount != Format.NO_VALUE) " · ${f.channelCount} ch" else ""
-            val hz = if (f.sampleRate != Format.NO_VALUE) " · ${f.sampleRate / 1000.0} kHz" else ""
-            add("Audio", (f.codecs ?: f.sampleMimeType ?: "") + ch + hz)
-        }
-        if (bandwidth > 0) add("Connection", "%.1f Mbps".format(bandwidth / 1_000_000.0))
-        add("Buffer ahead", "%.1f s".format(maxOf(player.totalBufferedDuration, 0L) / 1000.0))
-        add("Dropped frames", droppedFrames.toString())
+        fun mbps(bits: Double) = "%.1f Mbps".format(bits / 1_000_000.0)
+        val s = serverInfo
+        val i = item
+        val pos = player.currentPosition
+
+        // Playback
         add(
-            "Player",
+            "State",
             when (player.playbackState) {
                 Player.STATE_BUFFERING -> "Buffering"
                 Player.STATE_READY -> if (player.isPlaying) "Playing" else "Paused"
@@ -325,8 +324,89 @@ class PlaybackController(context: Context, private val app: AppState) {
                 else -> "Idle"
             },
         )
+        if (isLive) add("Channel", liveChannel?.label) else add("Position", "${timeString(pos)} / ${timeString(duration)}")
+        val decision = when {
+            isLocal -> "Downloaded file"
+            s["ts.videoDecision"] == "transcode" -> "Transcode"
+            s["ts.videoDecision"] == "copy" -> "Direct Stream"
+            isLive -> "Live TV"
+            else -> badge
+        }
+        add("Decision", decision)
+        if (!isLive) add("Quality", quality.label)
+        add("Location", s["session.location"]?.let { if (it == "lan") "Local network" else "Remote" })
+        section("Playback")
+
+        // Video
+        if (i != null) {
+            val parts = mutableListOf<String>()
+            i.videoCodec?.let { parts.add(it.uppercase()) }
+            if (i.width != null && i.height != null) parts.add("${i.width}×${i.height}")
+            else i.videoResolution?.let { parts.add(if (it.toIntOrNull() != null) "${it}p" else it.uppercase()) }
+            i.videoFrameRate?.let { parts.add(it) }
+            i.mediaBitrate?.takeIf { it > 0 }?.let { parts.add("%.1f Mbps".format(it / 1000.0)) }
+            add("Original", parts.joinToString(" · "))
+        }
+        s["ts.videoCodec"]?.let { v ->
+            val size = if (s["ts.width"] != null && s["ts.height"] != null) "${s["ts.width"]}×${s["ts.height"]}" else null
+            add("Server sends", listOfNotNull(v.uppercase(), size).joinToString(" · "))
+        }
+        player.videoFormat?.let { f ->
+            val fps = if (f.frameRate > 0) " @ ${"%.2f".format(f.frameRate)} fps" else ""
+            if (f.width > 0) add("On screen", "${f.width}×${f.height}$fps")
+            add("Codec", f.codecs ?: f.sampleMimeType)
+            if (f.bitrate != Format.NO_VALUE && f.bitrate > 0) add("Bitrate", mbps(f.bitrate.toDouble()))
+        }
+        add("Decoder", videoDecoder)
+        if (s["ts.transcodeHwDecoding"] != null || s["ts.transcodeHwEncoding"] != null) {
+            add(
+                "Hardware",
+                "decode ${s["ts.transcodeHwDecodingTitle"] ?: s["ts.transcodeHwDecoding"] ?: "no"} · " +
+                    "encode ${s["ts.transcodeHwEncodingTitle"] ?: s["ts.transcodeHwEncoding"] ?: "no"}",
+            )
+        }
+        section("Video")
+
+        // Audio
+        if (i != null) add("Original", listOfNotNull(i.audioCodec?.uppercase(), i.audioChannels?.let { "$it ch" }).joinToString(" · "))
+        s["ts.audioCodec"]?.let { a ->
+            add(
+                "Server sends",
+                listOfNotNull(a.uppercase(), s["ts.audioChannels"]?.let { "$it ch" }, s["ts.audioDecision"]?.let { if (it == "copy") "copied" else it })
+                    .joinToString(" · "),
+            )
+        }
+        player.audioFormat?.let { f ->
+            val ch = if (f.channelCount != Format.NO_VALUE) " · ${f.channelCount} ch" else ""
+            val hz = if (f.sampleRate != Format.NO_VALUE) " · ${f.sampleRate / 1000.0} kHz" else ""
+            add("Playing", (f.codecs ?: f.sampleMimeType ?: "") + ch + hz)
+        }
+        add("Subtitles", subtitleStreams.firstOrNull { it.selected }?.label ?: "Off")
+        section("Audio & subtitles")
+
+        // Transcoder
+        s["ts.speed"]?.toDoubleOrNull()?.let { sp ->
+            val throttled = s["ts.throttled"] == "1" || s["ts.throttled"] == "true"
+            add("Speed", "%.1f×".format(sp) + if (throttled) " (throttled: far enough ahead)" else "")
+        }
+        s["ts.progress"]?.toDoubleOrNull()?.let { add("Converted", "%.0f%%".format(it)) }
+        add("Container", s["ts.container"]?.uppercase())
+        section("Transcoder")
+
+        // Network
+        api?.let {
+            add("Server", it.conn.name)
+            add("Address", android.net.Uri.parse(it.conn.baseUrl).host)
+        }
+        s["session.bandwidth"]?.toDoubleOrNull()?.let { add("Bandwidth", mbps(it * 1000)) }
+        if (bandwidth > 0) add("Download speed", mbps(bandwidth.toDouble()))
+        add("Buffer ahead", "%.1f s".format(maxOf(player.totalBufferedDuration, 0L) / 1000.0))
+        add("Dropped frames", droppedFrames.toString())
         add("Session", session.take(8))
-        stats = l
+        section("Network")
+
+        stats = sections
+        statsPulse = !statsPulse
     }
 
     // ---------- Text ----------
@@ -486,7 +566,6 @@ class PlaybackController(context: Context, private val app: AppState) {
         tickCount++
         val v = readVolume()
         if (kotlin.math.abs(v - volume) > 0.01f) volume = v
-        if (showStats && tickCount % 2 == 0) refreshStats()
         val pos = player.currentPosition
         val now = System.currentTimeMillis()
         if (isLive) {
@@ -697,6 +776,7 @@ class PlaybackController(context: Context, private val app: AppState) {
         }
         stopped = true
         hideJob?.cancel()
+        statsJob?.cancel()
         scope.cancel()
         player.release()
     }
@@ -891,33 +971,55 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
     }
 }
 
+/** Plex-style playback info: a scrolling panel that always fits on screen and refreshes every second. */
 @Composable
 private fun StatsOverlay(ctl: PlaybackController, modifier: Modifier) {
-    Column(
-        modifier
-            .safeDrawingPadding()
-            .padding(start = 20.dp, top = 64.dp)
-            .width(320.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.Black.copy(alpha = 0.75f))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Stats for nerds", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
-            Icon(
-                Icons.Filled.Close, "Hide stats", tint = Color.White,
-                modifier = Modifier
-                    .size(28.dp)
-                    .tvFocus()
-                    .clickable { ctl.toggleStats() }
-                    .padding(6.dp),
-            )
-        }
-        ctl.stats.forEach { (k, v) ->
-            Row {
-                Text(k, color = Color(0xFFB3B3B3), fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(110.dp))
-                Text(v, color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.safeDrawingPadding()) {
+        val panelWidth = minOf(340.dp, maxWidth - 24.dp)
+        val panelHeight = maxOf(maxHeight - 76.dp, 120.dp)
+        Column(
+            Modifier
+                .padding(start = 12.dp, top = 64.dp)
+                .width(panelWidth)
+                .heightIn(max = panelHeight)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black.copy(alpha = 0.82f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2ECC71).copy(alpha = if (ctl.statsPulse) 1f else 0.35f)),
+                )
+                Text("Playback info", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("live", color = Color(0xFF999999), fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Icon(
+                    Icons.Filled.Close, "Hide playback info", tint = Color.White,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .tvFocus()
+                        .clickable { ctl.toggleStats() }
+                        .padding(7.dp),
+                )
+            }
+            Column(
+                Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ctl.stats.forEach { (title, rows) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(title.uppercase(), color = Brand, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        rows.forEach { (k, v) ->
+                            Row {
+                                Text(k, color = Color(0xFFA6A6A6), fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(96.dp))
+                                Text(v, color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
@@ -975,7 +1077,7 @@ private fun Controls(
             .background(Color.Black.copy(alpha = 0.45f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { ctl.hideControls() },
     ) {
-        if (!app.isTv) {
+        if (!app.isTv && !ctl.showStats) {
             Row(
                 Modifier
                     .fillMaxSize()

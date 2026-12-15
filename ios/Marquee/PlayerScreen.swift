@@ -33,7 +33,10 @@ final class PlayerModel: ObservableObject {
     @Published var volume: Double = Double(AVAudioSession.sharedInstance().outputVolume)
     @Published var portrait = false
     @Published var showStats = false
-    @Published private(set) var stats: [StatLine] = []
+    @Published private(set) var stats: [StatSection] = []
+    @Published private(set) var statsPulse = false
+    private var statsTask: Task<Void, Never>?
+    private var serverInfo: [String: String] = [:]
 
     var onPiPStarted: (() -> Void)?
     var onPiPRestore: (() -> Void)?
@@ -300,48 +303,124 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    private var statsCounter = 0
-
+    /// Stats refresh on their own 1-second timer (not the playback clock), and ask the server every 3 seconds.
     func toggleStats() {
         showStats.toggle()
-        if showStats { refreshStats() }
+        statsTask?.cancel()
+        if showStats {
+            statsTask = Task { [weak self] in
+                var n = 0
+                while !Task.isCancelled {
+                    guard let self else { return }
+                    if n % 3 == 0, let api = self.api {
+                        self.serverInfo = await api.sessionInfo(session: self.session)
+                    }
+                    self.refreshStats()
+                    n += 1
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+        }
         poke()
     }
 
     private func refreshStats() {
-        var lines: [StatLine] = []
-        func add(_ k: String, _ v: String?) { if let v, !v.isEmpty { lines.append(StatLine(label: k, value: v)) } }
-        add("Stream", isLive ? "Live TV (\(isTranscode ? "transcoded" : "direct"))" : badge)
+        var sections: [StatSection] = []
+        var rows: [StatLine] = []
+        func add(_ k: String, _ v: String?) { if let v, !v.isEmpty { rows.append(StatLine(label: k, value: v)) } }
+        func section(_ t: String) {
+            if !rows.isEmpty { sections.append(StatSection(title: t, rows: rows)) }
+            rows = []
+        }
+        func mbps(_ bitsPerSecond: Double) -> String { String(format: "%.1f Mbps", bitsPerSecond / 1_000_000) }
+        let s = serverInfo
+        let m = item?.Media?.first
+        let pi = player.currentItem
+        let log = pi?.accessLog()?.events.last
+        let now = player.currentTime().seconds
+
+        // Playback
+        add("State", isBuffering ? "Buffering" : (player.timeControlStatus == .playing ? "Playing" : "Paused"))
+        if isLive {
+            add("Channel", liveChannel?.label)
+        } else if now.isFinite {
+            add("Position", "\(timeString(now)) / \(timeString(duration))")
+        }
+        let decision: String
+        if isLocal { decision = "Downloaded file" }
+        else if let v = s["ts.videoDecision"] {
+            decision = v == "transcode" ? "Transcode" : (v == "copy" ? "Direct Stream" : v.capitalized)
+        } else { decision = isLive ? "Live TV" : badge }
+        add("Decision", decision)
+        if !isLive { add("Quality", quality.label) }
+        add("Location", s["session.location"].map { $0 == "lan" ? "Local network" : "Remote" })
+        section("Playback")
+
+        // Video
+        if let m {
+            var parts: [String] = []
+            if let c = m.videoCodec { parts.append(c.uppercased()) }
+            if let w = m.width, let h = m.height { parts.append("\(w)×\(h)") } else if let r = m.videoResolution { parts.append(Int(r) != nil ? r + "p" : r.uppercased()) }
+            if let f = m.videoFrameRate { parts.append(f) }
+            if let b = m.bitrate, b > 0 { parts.append(String(format: "%.1f Mbps", Double(b) / 1000)) }
+            add("Original", parts.joined(separator: " · "))
+        }
+        if let v = s["ts.videoCodec"] {
+            let size = s["ts.width"].flatMap { w in s["ts.height"].map { "\(w)×\($0)" } }
+            add("Server sends", [v.uppercased(), size].compactMap { $0 }.joined(separator: " · "))
+        }
+        if let size = pi?.presentationSize, size.width > 0 { add("On screen", "\(Int(size.width))×\(Int(size.height))") }
+        if s["ts.transcodeHwDecoding"] != nil || s["ts.transcodeHwEncoding"] != nil {
+            add("Hardware", "decode \(s["ts.transcodeHwDecodingTitle"] ?? s["ts.transcodeHwDecoding"] ?? "no") · encode \(s["ts.transcodeHwEncodingTitle"] ?? s["ts.transcodeHwEncoding"] ?? "no")")
+        }
+        section("Video")
+
+        // Audio
+        if let m {
+            add("Original", [m.audioCodec?.uppercased(), m.audioChannels.map { "\($0) ch" }].compactMap { $0 }.joined(separator: " · "))
+        }
+        if let a = s["ts.audioCodec"] {
+            let d = s["ts.audioDecision"].map { $0 == "copy" ? "copied" : $0 }
+            add("Server sends", [a.uppercased(), s["ts.audioChannels"].map { "\($0) ch" }, d].compactMap { $0 }.joined(separator: " · "))
+        }
+        let sub = subtitleStreams.first { $0.selected == true }?.label
+        add("Subtitles", sub ?? "Off")
+        section("Audio & subtitles")
+
+        // Transcoder
+        if let speed = s["ts.speed"], let sp = Double(speed) {
+            let throttled = s["ts.throttled"] == "1" || s["ts.throttled"] == "true"
+            add("Speed", String(format: "%.1f×", sp) + (throttled ? " (throttled: far enough ahead)" : ""))
+        }
+        if let p = s["ts.progress"], let pv = Double(p) { add("Converted", String(format: "%.0f%%", pv)) }
+        add("Container", s["ts.container"]?.uppercased())
+        section("Transcoder")
+
+        // Network
         if let api {
             add("Server", api.conn.name)
             add("Address", api.conn.baseURL.host)
         }
-        let m = item?.Media?.first
-        add("File", [m?.container, m?.videoCodec, m?.videoResolution.map { Int($0) != nil ? $0 + "p" : $0 }, m?.audioCodec]
-            .compactMap { $0?.uppercased() }.joined(separator: " · "))
-        if !isLive, quality.kbps != nil { add("Quality limit", quality.label) }
-        if let pi = player.currentItem {
-            let size = pi.presentationSize
-            if size.width > 0 { add("Picture", "\(Int(size.width))×\(Int(size.height))") }
-            let now = player.currentTime().seconds
-            if let r = pi.loadedTimeRanges.map({ $0.timeRangeValue }).first(where: { $0.containsTime(player.currentTime()) }) {
-                add("Buffer ahead", String(format: "%.1f s", max(r.end.seconds - now, 0)))
-            }
-            if let e = pi.accessLog()?.events.last {
-                if e.indicatedBitrate > 0 { add("Stream bitrate", String(format: "%.1f Mbps", e.indicatedBitrate / 1_000_000)) }
-                if e.observedBitrate > 0 { add("Connection", String(format: "%.1f Mbps", e.observedBitrate / 1_000_000)) }
-                add("Dropped frames", "\(max(e.numberOfDroppedVideoFrames, 0))")
-                add("Stalls", "\(max(e.numberOfStalls, 0))")
-            }
+        if let b = s["session.bandwidth"], let kb = Double(b) { add("Bandwidth", mbps(kb * 1000)) }
+        if let e = log {
+            if e.observedBitrate > 0 { add("Download speed", mbps(e.observedBitrate)) }
+            if e.indicatedBitrate > 0 { add("Stream bitrate", mbps(e.indicatedBitrate)) }
         }
-        add("Player", player.timeControlStatus == .playing ? "Playing" : (isBuffering ? "Buffering" : "Paused"))
+        if let pi, let r = pi.loadedTimeRanges.map({ $0.timeRangeValue }).first(where: { $0.containsTime(player.currentTime()) }) {
+            add("Buffer ahead", String(format: "%.1f s", max(r.end.seconds - now, 0)))
+        }
+        if let e = log {
+            add("Dropped frames", "\(max(e.numberOfDroppedVideoFrames, 0))")
+            add("Stalls", "\(max(e.numberOfStalls, 0))")
+        }
         add("Session", String(session.prefix(8)))
-        stats = lines
+        section("Network")
+
+        stats = sections
+        statsPulse.toggle()
     }
 
     private func tick(_ secs: Double) {
-        statsCounter += 1
-        if showStats && statsCounter % 2 == 0 { refreshStats() }
         let status = player.timeControlStatus
         let playing = status != .paused
         if playing != isPlaying { isPlaying = playing }
@@ -607,6 +686,7 @@ final class PlayerModel: ObservableObject {
             Task { await api.endLive(sessionPath: path, session: s) }
         }
         hideTask?.cancel()
+        statsTask?.cancel()
         if let o = timeObserver { player.removeTimeObserver(o) }
         timeObserver = nil
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
@@ -620,6 +700,12 @@ struct StatLine: Identifiable, Equatable {
     let label: String
     let value: String
     var id: String { label }
+}
+
+struct StatSection: Identifiable, Equatable {
+    let title: String
+    let rows: [StatLine]
+    var id: String { title }
 }
 
 /// Bridges the system picture-in-picture callbacks to the model.
@@ -824,35 +910,53 @@ struct PlayerScreen: View {
         dismiss()
     }
 
+    /// Plex-style playback info: a scrolling panel that always fits on screen and refreshes every second.
     private var statsOverlay: some View {
-        VStack {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text("Stats for nerds").font(.caption.weight(.bold))
-                        Spacer()
-                        Button { model.toggleStats() } label: {
-                            Image(systemName: "xmark").font(.caption.weight(.bold)).frame(width: 28, height: 28)
-                        }
-                        .accessibilityLabel("Hide stats")
+        GeometryReader { geo in
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.green).frame(width: 7, height: 7).opacity(model.statsPulse ? 1 : 0.35)
+                    Text("Playback info").font(.footnote.weight(.bold))
+                    Text("live").font(.caption2).foregroundColor(Color(white: 0.6))
+                    Spacer()
+                    Button { model.toggleStats() } label: {
+                        Image(systemName: "xmark").font(.caption.weight(.bold)).frame(width: 32, height: 32)
                     }
-                    ForEach(model.stats) { line in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(line.label).foregroundColor(Color(white: 0.7)).frame(width: 110, alignment: .leading)
-                            Text(line.value)
-                        }
-                        .font(.system(size: 11, design: .monospaced))
-                    }
+                    .accessibilityLabel("Hide playback info")
                 }
-                .padding(10)
-                .frame(width: 300)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.75)))
-                Spacer()
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(model.stats) { sec in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(sec.title.uppercased())
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.brand)
+                                ForEach(sec.rows) { line in
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text(line.label)
+                                            .foregroundColor(Color(white: 0.65))
+                                            .frame(width: 96, alignment: .leading)
+                                        Text(line.value)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .font(.system(size: 11, design: .monospaced))
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
+                }
             }
-            Spacer()
+            .frame(width: min(340, geo.size.width - 24))
+            .frame(maxHeight: max(geo.size.height - 76, 120), alignment: .top)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.82)))
+            .padding(.leading, 12)
+            .padding(.top, 64)
+            .animation(.easeInOut(duration: 0.4), value: model.statsPulse)
         }
-        .padding(.top, 64)
-        .padding(.leading, 20)
     }
 
     // MARK: Pieces
@@ -890,12 +994,14 @@ struct PlayerScreen: View {
                 .ignoresSafeArea()
                 .onTapGesture { model.hideControls() }
 
+            if !model.showStats {
             HStack {
                 VerticalLevel(value: model.brightness, icon: "sun.max.fill", label: "Brightness") { model.setBrightness($0) }
                 Spacer()
                 VerticalLevel(value: model.volume, icon: "speaker.wave.2.fill", label: "Volume") { model.setVolume($0) }
             }
             .padding(.horizontal, 28)
+            }
 
             VStack(spacing: 0) {
                 topBar

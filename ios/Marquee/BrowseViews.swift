@@ -233,8 +233,30 @@ struct MoreView: View {
                 }
             }
             Section("Profile") {
-                Label(app.profileName.isEmpty ? "Plex account" : app.profileName, systemImage: "person.crop.circle")
-                Button("Switch profile") { app.switchProfile() }
+                HStack(spacing: 12) {
+                    Text(app.profileInitials)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.brand))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.profileName.isEmpty ? "Plex account" : app.profileName).font(.body.weight(.semibold))
+                        Text("Current profile").font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+                Button {
+                    app.switchProfile()
+                } label: {
+                    HStack {
+                        Label("Switch profile", systemImage: "person.2")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(Color(white: 0.45))
+                    }
+                }
+                .foregroundColor(.primary)
             }
             Section("Server") {
                 ForEach(app.servers) { s in
@@ -245,34 +267,50 @@ struct MoreView: View {
                             connecting = nil
                         }
                     } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 14) {
+                            Image(systemName: "server.rack")
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text(s.name)
                                 if s.owned == false {
                                     Text("Shared with you").font(.caption).foregroundColor(.secondary)
+                                }
+                                if s.clientIdentifier == app.server?.machineID, let host = app.server?.baseURL.host {
+                                    Text("Connected via \(host)")
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundColor(.secondary)
                                 }
                             }
                             Spacer()
                             if connecting == s.clientIdentifier {
                                 ProgressView()
                             } else if s.clientIdentifier == app.server?.machineID {
-                                Image(systemName: "checkmark").foregroundColor(.brand)
+                                Image(systemName: "checkmark").foregroundColor(.green)
                             }
                         }
                     }
                     .foregroundColor(.primary)
                 }
-                if let host = app.server?.baseURL.host {
-                    Text("Connected via \(host)").font(.caption).foregroundColor(.secondary)
+                if app.servers.isEmpty, let host = app.server?.baseURL.host {
+                    Text("Connected via \(host)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(.secondary)
                 }
-                Button("Reconnect") { Task { await app.reconnect() } }
+                Button {
+                    Task { await app.reconnect() }
+                } label: {
+                    Label("Reconnect", systemImage: "arrow.clockwise")
+                }
+                .foregroundColor(.primary)
             }
             UpdateSection()
             Section {
-                Button("Sign out", role: .destructive) { app.signOut() }
-            }
-            Section {
-                Text("PlexFlix 1.0 · unofficial Plex client").font(.footnote).foregroundColor(.secondary)
+                Button(role: .destructive) {
+                    app.signOut()
+                } label: {
+                    Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            } footer: {
+                Text("PlexFlix · unofficial Plex client")
             }
         }
         .navigationTitle("More")

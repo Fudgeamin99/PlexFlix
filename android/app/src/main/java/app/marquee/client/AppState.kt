@@ -70,6 +70,15 @@ class AppState(context: Context) {
     var banner by mutableStateOf<String?>(null)
     var refreshTick by mutableIntStateOf(0)
 
+    /** A newer PlexFlix build found when the app opened; Home shows a banner for it and More offers to install it. */
+    var update by mutableStateOf<Updates.Release?>(null)
+
+    /** "Alex Brown" → "AB", for the profile badge on Home and More. */
+    val profileInitials: String
+        get() = profileName.split(" ").filter { it.isNotBlank() }.take(2)
+            .joinToString("") { it.take(1).uppercase() }
+            .ifEmpty { "?" }
+
     var accountToken: String? = prefs.getString("accountToken", null)
         private set
     private var userToken: String? = prefs.getString("userToken", null)

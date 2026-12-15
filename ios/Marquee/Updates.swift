@@ -37,36 +37,62 @@ enum Updates {
     }
 }
 
+/// More › App. When a newer build is known (from the Home banner or a check), a red Install button;
+/// otherwise a "Check for updates" row.
 struct UpdateSection: View {
+    @EnvironmentObject var app: AppState
     @Environment(\.openURL) private var openURL
     @State private var checking = false
     @State private var found: Updates.Release?
     @State private var message: String?
 
+    private var available: Updates.Release? {
+        if let found { return found }
+        if let u = app.update, u.build > Updates.currentBuild { return u }
+        return nil
+    }
+
     var body: some View {
-        Section("App") {
-            Button {
-                Task { await check() }
-            } label: {
-                HStack {
-                    Label("Check for updates", systemImage: "arrow.triangle.2.circlepath")
-                    Spacer()
-                    if checking { ProgressView() }
-                }
-            }
-            if let found {
+        Section {
+            if let r = available {
                 Button {
-                    openURL(found.download ?? found.page)
+                    openURL(r.download ?? r.page)
                 } label: {
-                    Label("Download PlexFlix build \(found.build)", systemImage: "arrow.down.circle.fill")
-                        .foregroundColor(.brand)
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("Install PlexFlix build \(String(r.build))").fontWeight(.bold)
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.down.to.line")
+                    }
+                    .font(.system(size: 16))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.brand))
                 }
-                Text("Install the downloaded file with Sideloadly, the same way as before. Your sign-in is kept.")
-                    .font(.caption).foregroundColor(.secondary)
-            } else if let message {
-                Text(message).font(.caption).foregroundColor(.secondary)
+                .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            } else {
+                Button {
+                    Task { await check() }
+                } label: {
+                    HStack {
+                        Label("Check for updates", systemImage: "arrow.triangle.2.circlepath")
+                        Spacer()
+                        if checking { ProgressView() }
+                    }
+                }
+                .foregroundColor(.primary)
+                .disabled(checking)
             }
-            Text("This is build \(Updates.currentBuild)").font(.caption).foregroundColor(.secondary)
+        } header: {
+            Text("App")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                if let message { Text(message) }
+                Text("This is build \(String(Updates.currentBuild)). iPhone opens the download for Sideloadly; your sign-in is kept.")
+            }
         }
     }
 
@@ -77,6 +103,7 @@ struct UpdateSection: View {
         do {
             if let r = try await Updates.latest(), r.build > Updates.currentBuild {
                 found = r
+                app.update = r
             } else {
                 message = "You're on the latest version."
             }

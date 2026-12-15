@@ -2,6 +2,7 @@ package app.marquee.client
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +35,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -43,6 +47,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -79,29 +84,54 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val Muted = Color(0xFFA3A3A3)
+private val GroupBg = Color(0xFF1A1A1A)
 
 // ---------- Shared pieces ----------
 
-/** White outline on whatever the TV remote has selected (phones never show it). Put it before clickable. */
-fun Modifier.tvFocus(shape: Shape = RoundedCornerShape(6.dp)): Modifier = composed {
+/**
+ * White outline on whatever the TV remote has selected (phones never show it). Put it before clickable.
+ * With [grow], the focused card also scales up a little, like the posters on the TV wireframe.
+ */
+fun Modifier.tvFocus(shape: Shape = RoundedCornerShape(6.dp), grow: Boolean = false): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (grow && focused) 1.06f else 1f, label = "tvFocus")
     this
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
+        .then(
+            if (grow) {
+                Modifier
+                    .zIndex(if (focused) 1f else 0f)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+            } else {
+                Modifier
+            },
+        )
         .then(if (focused) Modifier.border(3.dp, Color.White, shape) else Modifier)
 }
 
@@ -167,7 +197,7 @@ fun PosterCard(app: AppState, item: Item, width: Int = 110, onClick: () -> Unit)
     Column(
         Modifier
             .width(width.dp)
-            .tvFocus()
+            .tvFocus(grow = true)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -184,27 +214,30 @@ fun PosterCard(app: AppState, item: Item, width: Int = 110, onClick: () -> Unit)
     }
 }
 
+/** Continue Watching card: a clean 16:9 thumbnail with the progress line, then title and "S2 · E4 · 23m left". */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LandscapeCard(app: AppState, item: Item, onClick: () -> Unit, onLongClick: () -> Unit) {
     Column(
         Modifier
-            .width(200.dp)
-            .tvFocus()
+            .width(if (app.isTv) 232.dp else 168.dp)
+            .tvFocus(RoundedCornerShape(8.dp), grow = true)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             Modifier
-                .size(200.dp, 112.dp)
-                .clip(RoundedCornerShape(6.dp)),
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp)),
         ) {
-            PlexImage(app, item.landscapePath, 400, 224, Modifier.fillMaxSize())
-            Icon(Icons.Filled.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.align(Alignment.Center).size(40.dp))
+            PlexImage(app, item.landscapePath, 464, 261, Modifier.fillMaxSize())
             item.progress?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter)) }
         }
-        Text(item.displayTitle, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(item.cardSubtitle, fontSize = 12.sp, color = Muted, maxLines = 1)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(item.displayTitle, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.cardSubtitle, fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -303,15 +336,45 @@ fun SignInScreen(app: AppState) {
         Spacer(Modifier.weight(1f))
         LaunchedEffect(Unit) { if (app.isTv) start() }
         val code = pin?.second
-        if (app.isTv && code != null) {
-            Text("On your phone or computer, go to", color = Muted)
-            Text("plex.tv/link", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text("and enter this code", color = Muted)
-            Text(code, fontSize = 48.sp, fontWeight = FontWeight.Black, color = Brand, letterSpacing = 8.sp)
+        val tvCode = app.isTv && code != null
+        if (tvCode && code != null) {
+            Text("On your phone or computer, go to", color = Muted, fontSize = 20.sp)
+            Text("plex.tv/link", fontSize = 36.sp, fontWeight = FontWeight.Bold)
+            Text("and enter this code", color = Muted, fontSize = 20.sp)
+            // One box per character, as on the wireframe, so the code is easy to read across a room.
+            Row(
+                Modifier.semantics { contentDescription = "Code ${code.toList().joinToString(" ")}" },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                code.forEach { c ->
+                    Box(
+                        Modifier
+                            .size(76.dp, 92.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1A1A1A))
+                            .border(2.dp, Color(0xFF3A3A3A), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(c.toString(), fontSize = 48.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
         }
         if (waiting) {
-            CircularProgressIndicator(color = Brand)
-            Text("Waiting for you to sign in to Plex…", color = Muted)
+            if (tvCode) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF22C55E)),
+                    )
+                    Text("Waiting for you to sign in…", color = Muted)
+                }
+            } else {
+                CircularProgressIndicator(color = Brand)
+                Text("Waiting for you to sign in to Plex…", color = Muted)
+            }
         }
         if (!app.isTv || code == null) Button(
             onClick = { start() },
@@ -456,7 +519,7 @@ fun ProfilesScreen(app: AppState) {
 // ---------- Home ----------
 
 @Composable
-fun HomeScreen(app: AppState, nav: (Route) -> Unit) {
+fun HomeScreen(app: AppState, nav: (Route) -> Unit, openMore: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var sections by remember { mutableStateOf<List<Section>>(emptyList()) }
     var selected by remember { mutableStateOf<String?>(null) }
@@ -488,35 +551,55 @@ fun HomeScreen(app: AppState, nav: (Route) -> Unit) {
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(top = if (app.isTv) 24.dp else 0.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         item {
-            Row(
-                Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Wordmark()
-                Spacer(Modifier.weight(1f))
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.Dns, "Servers") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        app.servers.forEach { s ->
-                            DropdownMenuItem(
-                                text = { Text(s.name) },
-                                trailingIcon = {
-                                    if (s.clientIdentifier == app.server?.machineId) Icon(Icons.Filled.Check, null, tint = Brand)
-                                },
-                                onClick = {
+            Column {
+                app.update?.let { UpdateBanner(it, openMore) }
+                // On TV the rail carries the logo, and servers and profiles live under More.
+                if (!app.isTv) {
+                    Row(
+                        Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Wordmark(26)
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.Dns, "Servers") }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                app.servers.forEach { s ->
+                                    DropdownMenuItem(
+                                        text = { Text(s.name) },
+                                        trailingIcon = {
+                                            if (s.clientIdentifier == app.server?.machineId) Icon(Icons.Filled.Check, null, tint = Brand)
+                                        },
+                                        onClick = {
+                                            menu = false
+                                            scope.launch { app.use(s) }
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(text = { Text("Switch profile") }, onClick = {
                                     menu = false
-                                    scope.launch { app.use(s) }
-                                },
-                            )
+                                    app.switchProfile()
+                                })
+                            }
                         }
-                        DropdownMenuItem(text = { Text("Switch profile") }, onClick = {
-                            menu = false
-                            app.switchProfile()
-                        })
+                        IconButton(
+                            onClick = { app.switchProfile() },
+                            modifier = Modifier.semantics { contentDescription = "Switch profile" },
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF2E2E2E)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(app.profileInitials, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
@@ -544,8 +627,30 @@ fun HomeScreen(app: AppState, nav: (Route) -> Unit) {
                 ) { CircularProgressIndicator(color = Brand) }
             }
         }
-        hero?.let { h -> item { Hero(app, h, nav) } }
+        hero?.let { h -> item { if (app.isTv) TvHero(app, h, nav) else Hero(app, h, nav) } }
         items(hubs) { hub -> HubRow(app, hub, nav) }
+    }
+}
+
+/** Red bar at the top of Home when a newer build is out; tapping it opens More, where Install is waiting. */
+@Composable
+private fun UpdateBanner(update: Updates.Release, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0xFFB20710))
+            .tvFocus(RectangleShape)
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(Icons.Filled.Refresh, null, tint = Color.White, modifier = Modifier.size(20.dp))
+        Column(Modifier.weight(1f)) {
+            Text("PlexFlix build ${update.build} is available", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("Get it from More › Install update", color = Color(0xFFFFE3E3), fontSize = 13.sp)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color.White)
     }
 }
 
@@ -553,13 +658,15 @@ fun HomeScreen(app: AppState, nav: (Route) -> Unit) {
 private fun Chip(title: String, on: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .then(if (on) Modifier.background(Color.White) else Modifier.border(1.dp, Color.Gray, RoundedCornerShape(16.dp)))
-            .tvFocus(RoundedCornerShape(16.dp))
+            .height(34.dp)
+            .clip(RoundedCornerShape(17.dp))
+            .then(if (on) Modifier.background(Color.White) else Modifier.border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(17.dp)))
+            .tvFocus(RoundedCornerShape(17.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(title, color = if (on) Color.Black else Color.White, fontSize = 14.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+        Text(title, color = if (on) Color.Black else Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -570,50 +677,92 @@ private fun Hero(app: AppState, item: Item, nav: (Route) -> Unit) {
         Modifier
             .padding(horizontal = 16.dp)
             .fillMaxWidth()
-            .height(480.dp)
-            .clip(RoundedCornerShape(12.dp)),
+            .height(420.dp)
+            .clip(RoundedCornerShape(16.dp)),
     ) {
         PlexImage(app, item.posterPath, 760, 1140, Modifier.fillMaxSize())
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.92f))),
+                .background(Brush.verticalGradient(0.42f to Color.Transparent, 0.9f to Bg.copy(alpha = 0.94f))),
         )
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(item.displayTitle, fontSize = 24.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
-            Text(item.metaLine, fontSize = 12.sp, color = Color(0xFFCCCCCC))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = { scope.launch { app.play(item) } },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, null)
-                    Text("Play", fontWeight = FontWeight.Bold)
-                }
-                Button(
-                    onClick = { nav(Route.Detail(item.detailKey)) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.2f), contentColor = Color.White),
-                ) {
-                    Icon(Icons.Filled.Info, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("More info", fontWeight = FontWeight.Bold)
-                }
+            Text(
+                item.displayTitle, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            Text(item.metaLine, fontSize = 13.sp, color = Color(0xFFD4D4D4))
+            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HeroButton("Play", Icons.Filled.PlayArrow, true, Modifier.weight(1f)) { scope.launch { app.play(item) } }
+                HeroButton("More info", Icons.Filled.Info, false, Modifier.weight(1f)) { nav(Route.Detail(item.detailKey)) }
             }
         }
+    }
+}
+
+/** TV hero from the wireframe: wide artwork on the left, title, details and buttons beside it. */
+@Composable
+private fun TvHero(app: AppState, item: Item, nav: (Route) -> Unit) {
+    val scope = rememberCoroutineScope()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(40.dp),
+    ) {
+        PlexImage(
+            app, item.landscapePath, 864, 486,
+            Modifier
+                .width(432.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp)),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                item.displayTitle, fontSize = 40.sp, lineHeight = 46.sp, fontWeight = FontWeight.ExtraBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            Text(item.metaLine, fontSize = 16.sp, color = Muted)
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                HeroButton("Play", Icons.Filled.PlayArrow, true, height = 52.dp) { scope.launch { app.play(item) } }
+                HeroButton("More info", Icons.Filled.Info, false, height = 52.dp) { nav(Route.Detail(item.detailKey)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroButton(
+    label: String,
+    icon: ImageVector,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    height: Dp = 46.dp,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier
+            .height(height)
+            .tvFocus(RoundedCornerShape(8.dp)),
+        shape = RoundedCornerShape(8.dp),
+        colors = if (primary) {
+            ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+        } else {
+            ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White)
+        },
+        contentPadding = PaddingValues(horizontal = 20.dp),
+    ) {
+        Icon(icon, null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, fontWeight = FontWeight.Bold, fontSize = 16.sp)
     }
 }
 
@@ -634,7 +783,7 @@ private fun HubRow(app: AppState, hub: Hub, nav: (Route) -> Unit) {
                         onLongClick = { nav(Route.Detail(item.detailKey)) },
                     )
                 } else {
-                    PosterCard(app, item) { nav(Route.Detail(item.detailKey)) }
+                    PosterCard(app, item, width = if (app.isTv) 120 else 110) { nav(Route.Detail(item.detailKey)) }
                 }
             }
         }
@@ -965,7 +1114,13 @@ fun LiveTvScreen(app: AppState) {
 
     LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
-            Text("Live TV", fontSize = 26.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(16.dp))
+            Column(
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Live TV", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+                Text("From your tuner · guide for the next 4 hours", fontSize = 13.sp, color = Muted)
+            }
         }
         if (loading && channels.isEmpty()) {
             item {
@@ -984,27 +1139,41 @@ fun LiveTvScreen(app: AppState) {
                     .fillMaxWidth()
                     .tvFocus()
                     .clickable { app.playLive(ch, channels) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                PlexImage(app, ch.thumb, 160, 100, Modifier.size(64.dp, 40.dp).clip(RoundedCornerShape(4.dp)))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (ch.number.isNotEmpty()) Text(ch.number, fontSize = 12.sp, color = Muted)
-                        Text(ch.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                PlexImage(app, ch.thumb, 160, 110, Modifier.size(64.dp, 44.dp).clip(RoundedCornerShape(10.dp)))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (ch.number.isNotEmpty()) Text(ch.number, fontSize = 12.sp, color = Muted, fontFamily = FontFamily.Monospace)
+                        Text(ch.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     val now = ch.now
                     if (now != null) {
-                        Text(now.title, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        ProgressLine(now.progress(), Modifier.widthIn(max = 160.dp))
-                        ch.next?.let { Text("Next: ${it.title}", fontSize = 12.sp, color = Muted, maxLines = 1) }
+                        Text(now.title, fontSize = 14.sp, color = Color(0xFFE5E5E5), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ProgressLine(
+                            now.progress(),
+                            Modifier
+                                .widthIn(max = 180.dp)
+                                .padding(vertical = 2.dp),
+                        )
+                        ch.next?.let { Text("Next: ${it.title}", fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     } else {
                         Text("No guide information", fontSize = 12.sp, color = Muted)
                     }
                 }
-                Icon(Icons.Filled.PlayCircle, "Watch", tint = Brand)
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1F1F1F)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.PlayArrow, "Watch", tint = Color.White, modifier = Modifier.size(22.dp))
+                }
             }
+            HorizontalDivider(color = Color(0xFF1F1F1F))
         }
     }
 }
@@ -1070,88 +1239,172 @@ fun MoreScreen(app: AppState, nav: (Route) -> Unit) {
         runCatching { app.loadServers() }
     }
 
-    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-        item { Text("More", fontSize = 26.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(16.dp)) }
-        item { Header("Libraries") }
-        items(sections.filter { it.type == "movie" || it.type == "show" }, key = { it.key }) { s ->
-            MoreRow(s.title, if (s.type == "movie") Icons.Filled.Movie else Icons.Filled.Tv) { nav(Route.Library(s)) }
+    val libraries = sections.filter { it.type == "movie" || it.type == "show" }
+
+    LazyColumn(
+        contentPadding = PaddingValues(top = 20.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        item { Text("More", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 16.dp)) }
+        if (libraries.isNotEmpty()) {
+            item {
+                Group("Libraries") {
+                    libraries.forEachIndexed { i, s ->
+                        GroupRow(
+                            s.title,
+                            if (s.type == "movie") Icons.Filled.Movie else Icons.Filled.Tv,
+                            divider = i < libraries.lastIndex,
+                        ) { nav(Route.Library(s)) }
+                    }
+                }
+            }
         }
-        item { Header("Profile") }
-        item { MoreRow(app.profileName.ifEmpty { "Plex account" }, null) {} }
-        item { MoreRow("Switch profile", null) { app.switchProfile() } }
-        item { Header("Server") }
-        items(app.servers, key = { it.clientIdentifier }) { s ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .tvFocus()
-                    .clickable {
-                        scope.launch {
-                            connecting = s.clientIdentifier
-                            app.use(s)
-                            connecting = null
+        item {
+            Group("Profile") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Brand),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(app.profileInitials, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Column {
+                        Text(app.profileName.ifEmpty { "Plex account" }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Current profile", fontSize = 12.sp, color = Muted)
+                    }
+                }
+                GroupDivider()
+                GroupRow("Switch profile", Icons.Filled.People, divider = false) { app.switchProfile() }
+            }
+        }
+        item {
+            Group("Server") {
+                app.servers.forEach { s ->
+                    val active = s.clientIdentifier == app.server?.machineId
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .tvFocus(RectangleShape)
+                            .clickable {
+                                scope.launch {
+                                    connecting = s.clientIdentifier
+                                    app.use(s)
+                                    connecting = null
+                                }
+                            }
+                            .heightIn(min = 52.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(Icons.Filled.Dns, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(s.name, fontSize = 16.sp)
+                            if (!s.owned) Text("Shared with you", fontSize = 12.sp, color = Muted)
+                            val conn = app.server
+                            if (active && conn != null) {
+                                Text(
+                                    "Connected via ${Uri.parse(conn.baseUrl).host}",
+                                    fontSize = 12.sp, color = Muted, fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
+                        when {
+                            connecting == s.clientIdentifier -> CircularProgressIndicator(Modifier.size(20.dp), color = Brand, strokeWidth = 2.dp)
+                            active -> Icon(Icons.Filled.Check, "Connected", tint = Color(0xFF22C55E))
                         }
                     }
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(s.name)
-                    if (!s.owned) Text("Shared with you", fontSize = 12.sp, color = Muted)
+                    GroupDivider()
                 }
-                when {
-                    connecting == s.clientIdentifier -> CircularProgressIndicator(Modifier.size(20.dp), color = Brand, strokeWidth = 2.dp)
-                    s.clientIdentifier == app.server?.machineId -> Icon(Icons.Filled.Check, null, tint = Brand)
-                }
+                GroupRow("Reconnect", Icons.Filled.Refresh, divider = false, chevron = false) { scope.launch { app.reconnect() } }
             }
         }
+        item { UpdateSection(app) }
         item {
-            app.server?.let {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier
+                        .tvFocus()
+                        .clickable { app.signOut() }
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, null, tint = Color(0xFFFF5A5F), modifier = Modifier.size(20.dp))
+                    Text("Sign out", color = Color(0xFFFF5A5F), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
                 Text(
-                    "Connected via ${android.net.Uri.parse(it.baseUrl).host}", fontSize = 12.sp, color = Muted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    "PlexFlix · unofficial Plex client", fontSize = 12.sp, color = Color(0xFF8F8F8F),
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
-            MoreRow("Reconnect", null) { scope.launch { app.reconnect() } }
-        }
-        item { Header("") }
-        item {
-            Text(
-                "Sign out", color = Color(0xFFFF6B6B),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .tvFocus()
-                    .clickable { app.signOut() }
-                    .padding(16.dp),
-            )
-            UpdateSection(app)
-            Text("PlexFlix · unofficial Plex client", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(16.dp))
         }
     }
 }
 
+/** A titled, rounded card of rows, as on the More screen of the wireframe. */
 @Composable
-private fun Header(text: String) {
+internal fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GroupTitle(title)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(GroupBg),
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun GroupTitle(title: String) {
     Text(
-        text.uppercase(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Muted,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
+        title.uppercase(), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, color = Muted,
+        modifier = Modifier.padding(horizontal = 4.dp),
     )
 }
 
 @Composable
-private fun MoreRow(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, onClick: () -> Unit) {
+private fun GroupDivider() {
+    HorizontalDivider(Modifier.padding(start = 50.dp), color = Color(0xFF262626))
+}
+
+@Composable
+private fun GroupRow(
+    title: String,
+    icon: ImageVector,
+    divider: Boolean = true,
+    chevron: Boolean = true,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
-            .tvFocus()
+            .tvFocus(RectangleShape)
             .clickable(onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 16.dp),
+            .heightIn(min = 52.dp)
+            .padding(start = 14.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        icon?.let { Icon(it, null, tint = Muted) }
-        Text(title)
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
+        Text(
+            title, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (chevron) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0xFF8F8F8F))
     }
+    if (divider) GroupDivider()
 }

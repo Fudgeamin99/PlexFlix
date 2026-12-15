@@ -9,11 +9,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
@@ -22,9 +32,6 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,12 +44,17 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 val Brand = Color(0xFFE50914)
@@ -137,20 +149,25 @@ private val tabs = listOf(
     Tab("More", Icons.Filled.Menu),
 )
 
+private const val DOWNLOADS_TAB = 3
+private const val MORE_TAB = 4
+
 @Composable
 fun MainScreen(app: AppState) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val stacks = remember { List(tabs.size) { mutableStateListOf<Route>() } }
     val stack = stacks[tab]
     val nav: (Route) -> Unit = { stack.add(it) }
+    val select: (Int) -> Unit = { i ->
+        if (tab == i) stacks[i].clear()
+        tab = i
+    }
 
     BackHandler(enabled = stack.isNotEmpty()) { stack.removeAt(stack.lastIndex) }
 
     LaunchedEffect(Unit) {
         val r = runCatching { Updates.latest() }.getOrNull()
-        if (r != null && r.build > Updates.currentBuild(app.appContext)) {
-            app.banner = "PlexFlix build ${r.build} is available. Get it from More › Check for updates."
-        }
+        if (r != null && r.build > Updates.currentBuild(app.appContext)) app.update = r
     }
 
     val playing = app.nowPlaying
@@ -159,66 +176,165 @@ fun MainScreen(app: AppState) {
         return
     }
 
-    Scaffold(
-        containerColor = Bg,
-        bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0F0F0F)) {
-                tabs.forEachIndexed { i, t ->
-                    NavigationBarItem(
-                        selected = tab == i,
-                        onClick = {
-                            if (tab == i) stacks[i].clear()
-                            tab = i
-                        },
-                        icon = { Icon(t.icon, contentDescription = null) },
-                        label = { Text(t.label) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Color.White,
-                            selectedTextColor = Color.White,
-                            indicatorColor = Color(0xFF3A3A3A),
-                            unselectedIconColor = Color(0xFFA3A3A3),
-                            unselectedTextColor = Color(0xFFA3A3A3),
-                        ),
-                    )
-                }
-            }
-        },
-    ) { pad ->
-        Box(
+    val openMore = { select(MORE_TAB) }
+    if (app.isTv) {
+        Row(
             Modifier
                 .fillMaxSize()
-                .padding(pad),
+                .background(Bg),
         ) {
-            when (val top = stack.lastOrNull()) {
-                is Route.Detail -> DetailScreen(app, top.key, nav) { stack.removeAt(stack.lastIndex) }
-                is Route.Library -> LibraryScreen(app, top.section, nav) { stack.removeAt(stack.lastIndex) }
-                null -> when (tab) {
-                    0 -> HomeScreen(app, nav)
-                    1 -> LiveTvScreen(app)
-                    2 -> SearchScreen(app, nav)
-                    3 -> DownloadsScreen(app)
-                    else -> MoreScreen(app, nav)
+            TvRail(tab, select)
+            TabContent(
+                app, tab, stack, nav, openMore,
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            )
+        }
+    } else {
+        Scaffold(
+            containerColor = Bg,
+            bottomBar = { TabBar(tab, select) },
+        ) { pad ->
+            TabContent(
+                app, tab, stack, nav, openMore,
+                Modifier
+                    .fillMaxSize()
+                    .padding(pad),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TabContent(
+    app: AppState,
+    tab: Int,
+    stack: SnapshotStateList<Route>,
+    nav: (Route) -> Unit,
+    openMore: () -> Unit,
+    modifier: Modifier,
+) {
+    Box(modifier) {
+        when (val top = stack.lastOrNull()) {
+            is Route.Detail -> DetailScreen(app, top.key, nav) { stack.removeAt(stack.lastIndex) }
+            is Route.Library -> LibraryScreen(app, top.section, nav) { stack.removeAt(stack.lastIndex) }
+            null -> when (tab) {
+                0 -> HomeScreen(app, nav, openMore)
+                1 -> LiveTvScreen(app)
+                2 -> SearchScreen(app, nav)
+                3 -> DownloadsScreen(app)
+                else -> MoreScreen(app, nav)
+            }
+        }
+
+        val banner = app.banner
+        if (banner != null) {
+            LaunchedEffect(banner) {
+                delay(4000)
+                if (app.banner == banner) app.banner = null
+            }
+            Text(
+                banner,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .background(Color(0xD9B00020))
+                    .clickable { app.banner = null }
+                    .padding(12.dp),
+            )
+        }
+    }
+}
+
+/** Phone tab bar: white for the open tab with a short red bar above it, grey for the rest. */
+@Composable
+private fun TabBar(selected: Int, onSelect: (Int) -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF141414))
+            .navigationBarsPadding(),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color(0xFF262626)),
+        )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(64.dp),
+        ) {
+            tabs.forEachIndexed { i, t ->
+                val on = i == selected
+                val tint = if (on) Color.White else Color(0xFF8F8F8F)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .selectable(selected = on, role = Role.Tab) { onSelect(i) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (on) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .size(width = 28.dp, height = 3.dp)
+                                .background(Brand, RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp)),
+                        )
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(t.icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+                        Text(t.label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
+        }
+    }
+}
 
-            val banner = app.banner
-            if (banner != null) {
-                LaunchedEffect(banner) {
-                    delay(4000)
-                    if (app.banner == banner) app.banner = null
+/** TV navigation down the left edge, as on the wireframe. Downloads stay on phones. */
+@Composable
+private fun TvRail(selected: Int, onSelect: (Int) -> Unit) {
+    Column(
+        Modifier
+            .fillMaxHeight()
+            .width(96.dp)
+            .background(Color(0xFF0A0A0A))
+            .padding(top = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            "P", color = Brand, fontSize = 36.sp, fontWeight = FontWeight.Black,
+            modifier = Modifier.padding(bottom = 20.dp),
+        )
+        tabs.forEachIndexed { i, t ->
+            if (i != DOWNLOADS_TAB) {
+                val on = i == selected
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (on) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                        .tvFocus(RoundedCornerShape(16.dp))
+                        .selectable(selected = on, role = Role.Tab) { onSelect(i) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        t.icon, contentDescription = t.label,
+                        tint = if (on) Color.White else Color(0xFFA3A3A3),
+                        modifier = Modifier.size(26.dp),
+                    )
                 }
-                Text(
-                    banner,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .background(Color(0xD9B00020))
-                        .clickable { app.banner = null }
-                        .padding(12.dp),
-                )
             }
         }
     }

@@ -1,0 +1,1269 @@
+package app.marquee.client
+
+import android.content.Context
+import android.media.AudioManager
+import android.provider.Settings
+import android.content.pm.ActivityInfo
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class Panel { None, AudioSubs, Quality, Episodes, Channels }
+
+data class Quality(val id: String, val label: String, val kbps: Int?, val resolution: String?) {
+    companion object {
+        val all = listOf(
+            Quality("original", "Original", null, null),
+            Quality("1080", "1080p · 12 Mbps", 12000, "1920x1080"),
+            Quality("720", "720p · 4 Mbps", 4000, "1280x720"),
+            Quality("480", "480p · 1.5 Mbps", 1500, "854x480"),
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+class PlaybackController(context: Context, private val app: AppState) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val player: ExoPlayer
+
+    var item by mutableStateOf<Item?>(null); private set
+    var error by mutableStateOf<String?>(null)
+    var isPlaying by mutableStateOf(false); private set
+    var buffering by mutableStateOf(true); private set
+    var position by mutableLongStateOf(0L); private set
+    var duration by mutableLongStateOf(0L); private set
+    var scrubbing by mutableStateOf(false); private set
+    var scrubPos by mutableStateOf(0f); private set
+    var controlsVisible by mutableStateOf(true); private set
+    var panel by mutableStateOf(Panel.None); private set
+    var quality by mutableStateOf(Quality.all[0]); private set
+    var episodes by mutableStateOf<List<Item>>(emptyList()); private set
+    var showSkipIntro by mutableStateOf(false); private set
+    var showNextUp by mutableStateOf(false); private set
+    var badge by mutableStateOf(""); private set
+    var finished by mutableStateOf(false); private set
+    var flash by mutableIntStateOf(0); private set
+    var liveChannel by mutableStateOf<LiveChannel?>(null); private set
+    var channels by mutableStateOf<List<LiveChannel>>(emptyList()); private set
+
+    // Brightness (0–1, applied to the window by the screen), phone volume, orientation, stats
+    var brightness by mutableStateOf(0.5f)
+    var brightnessTouched by mutableStateOf(false); private set
+    var volume by mutableStateOf(0.5f); private set
+    var portrait by mutableStateOf(false); private set
+    var showStats by mutableStateOf(false); private set
+    var stats by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
+
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private var droppedFrames = 0L
+    private var bandwidth = 0L
+    private var videoDecoder: String? = null
+    private var tickCount = 0
+
+    private val api: PlexServer? get() = app.api
+    private var localFile: String? = null
+    private var session = UUID.randomUUID().toString()
+    private var isTranscode = false
+    private var forceTranscode = false
+    private var intro: Pair<Long, Long>? = null
+    private var credits: Long? = null
+    private var lastReport = 0L
+    private var hideJob: Job? = null
+    private var flashJob: Job? = null
+    private var stopped = false
+    private var liveSessionPath: String? = null
+    private var liveDirectKey: String? = null
+    private var triedDirect = false
+
+    val isLive: Boolean get() = liveChannel != null
+
+    init {
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent("PlexFlix/1.0 (Android)")
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "X-Plex-Client-Identifier" to PlexHeaders.clientId,
+                    "X-Plex-Product" to PlexHeaders.PRODUCT,
+                    "X-Plex-Platform" to "Android",
+                ),
+            )
+        player = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http)))
+            .build()
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY && !isLive) {
+                    val d = player.duration
+                    if (d > 0) duration = d
+                }
+                if (state == Player.STATE_ENDED) onEnded()
+            }
+
+            override fun onPlayerError(e: PlaybackException) {
+                onError(e)
+            }
+        })
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                this@PlaybackController.droppedFrames += droppedFrames
+            }
+
+            override fun onBandwidthEstimate(
+                eventTime: AnalyticsListener.EventTime,
+                totalLoadTimeMs: Int,
+                totalBytesLoaded: Long,
+                bitrateEstimate: Long,
+            ) {
+                bandwidth = bitrateEstimate
+            }
+
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                videoDecoder = decoderName
+            }
+        })
+        volume = readVolume()
+        scope.launch {
+            while (isActive) {
+                tick()
+                delay(500)
+            }
+        }
+    }
+
+    private fun readVolume(): Float {
+        val max = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
+        if (max <= 0) return 0f
+        return (audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).toFloat() / max
+    }
+
+    fun changeVolume(v: Float) {
+        val max = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: return
+        volume = v.coerceIn(0f, 1f)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(volume * max), 0)
+        poke()
+    }
+
+    fun changeBrightness(v: Float) {
+        brightness = v.coerceIn(0.01f, 1f)
+        brightnessTouched = true
+        poke()
+    }
+
+    fun togglePortrait() {
+        portrait = !portrait
+        poke()
+    }
+
+    fun toggleStats() {
+        showStats = !showStats
+        if (showStats) refreshStats()
+        poke()
+    }
+
+    private fun refreshStats() {
+        val l = mutableListOf<Pair<String, String>>()
+        fun add(k: String, v: String?) {
+            if (!v.isNullOrEmpty()) l.add(k to v)
+        }
+        add("Stream", if (isLive) "Live TV (${if (isTranscode) "transcoded" else "direct"})" else badge)
+        api?.let {
+            add("Server", it.conn.name)
+            add("Address", android.net.Uri.parse(it.conn.baseUrl).host)
+        }
+        item?.let { i ->
+            add(
+                "File",
+                listOfNotNull(i.container, i.videoCodec, i.videoResolution?.let { r -> if (r.toIntOrNull() != null) "${r}p" else r }, i.audioCodec)
+                    .joinToString(" · ") { it.uppercase() },
+            )
+        }
+        if (!isLive && quality.kbps != null) add("Quality limit", quality.label)
+        player.videoFormat?.let { f ->
+            val fps = if (f.frameRate > 0) " @ ${"%.2f".format(f.frameRate)} fps" else ""
+            if (f.width > 0) add("Picture", "${f.width}×${f.height}$fps")
+            add("Video codec", f.codecs ?: f.sampleMimeType)
+            if (f.bitrate != Format.NO_VALUE && f.bitrate > 0) add("Video bitrate", "%.1f Mbps".format(f.bitrate / 1_000_000.0))
+        }
+        add("Video decoder", videoDecoder)
+        player.audioFormat?.let { f ->
+            val ch = if (f.channelCount != Format.NO_VALUE) " · ${f.channelCount} ch" else ""
+            val hz = if (f.sampleRate != Format.NO_VALUE) " · ${f.sampleRate / 1000.0} kHz" else ""
+            add("Audio", (f.codecs ?: f.sampleMimeType ?: "") + ch + hz)
+        }
+        if (bandwidth > 0) add("Connection", "%.1f Mbps".format(bandwidth / 1_000_000.0))
+        add("Buffer ahead", "%.1f s".format(maxOf(player.totalBufferedDuration, 0L) / 1000.0))
+        add("Dropped frames", droppedFrames.toString())
+        add(
+            "Player",
+            when (player.playbackState) {
+                Player.STATE_BUFFERING -> "Buffering"
+                Player.STATE_READY -> if (player.isPlaying) "Playing" else "Paused"
+                Player.STATE_ENDED -> "Ended"
+                else -> "Idle"
+            },
+        )
+        add("Session", session.take(8))
+        stats = l
+    }
+
+    // ---------- Text ----------
+
+    val title: String get() = liveChannel?.label ?: item?.displayTitle ?: ""
+
+    val subtitle: String?
+        get() {
+            liveChannel?.let { ch -> return ch.now?.let { "${it.title} · ${it.timeRange}" } }
+            val i = item ?: return null
+            return if (i.type == "episode") "${i.episodeLabel} · ${i.title}" else i.year?.toString()
+        }
+
+    val audioStreams: List<Stream> get() = item?.streams?.filter { it.type == 2 } ?: emptyList()
+    val subtitleStreams: List<Stream> get() = item?.streams?.filter { it.type == 3 } ?: emptyList()
+    val selectedSubtitle: Int get() = subtitleStreams.firstOrNull { it.selected }?.id ?: 0
+    val selectedAudio: Int? get() = audioStreams.firstOrNull { it.selected }?.id ?: audioStreams.firstOrNull()?.id
+    val isLocal: Boolean get() = localFile != null
+
+    val seasonEpisodes: List<Item>
+        get() {
+            val s = item?.parentIndex ?: return episodes
+            return episodes.filter { it.parentIndex == s }
+        }
+
+    val nextEpisode: Item?
+        get() {
+            val i = item ?: return null
+            val idx = episodes.indexOfFirst { it.ratingKey == i.ratingKey }
+            return if (idx >= 0 && idx + 1 < episodes.size) episodes[idx + 1] else null
+        }
+
+    // ---------- Loading ----------
+
+    fun start(req: PlayRequest) {
+        if (item != null || liveChannel != null || stopped) return
+        localFile = req.localFile
+        scope.launch {
+            val live = req.live
+            if (live != null) {
+                channels = req.channels
+                tune(live)
+            } else if (req.item != null) {
+                load(req.item, if (req.fromStart) 0L else null)
+            }
+        }
+    }
+
+    private suspend fun load(base: Item, resumeAt: Long?) {
+        endSession()
+        error = null
+        buffering = true
+        showSkipIntro = false
+        showNextUp = false
+        intro = null
+        credits = null
+        var full = base
+        val a = api
+        if (localFile == null && a != null) {
+            runCatching { a.metadata(base.ratingKey, markers = true) }.getOrNull()?.let { full = it }
+        }
+        item = full
+        duration = full.duration ?: 0L
+        for (m in full.markers) {
+            if (m.type == "intro") intro = m.start to m.end
+            if (m.type == "credits" && credits == null) credits = m.start
+        }
+        val show = full.grandparentRatingKey
+        if (full.type == "episode" && show != null && a != null && episodes.firstOrNull()?.grandparentRatingKey != show) {
+            episodes = runCatching { a.allLeaves(show) }.getOrDefault(emptyList())
+        }
+        var start = resumeAt ?: (full.viewOffset ?: 0L)
+        if (duration > 0 && start > duration * 0.95) start = 0L
+        startStream(start)
+    }
+
+    private fun startStream(start: Long) {
+        val i = item ?: return
+        session = UUID.randomUUID().toString()
+        val lf = localFile
+        val url: String
+        if (lf != null) {
+            url = lf
+            isTranscode = false
+            badge = "Downloaded"
+        } else {
+            val s = api?.streamUrl(i, session, forceTranscode, quality.kbps, quality.resolution)
+            if (s == null) {
+                error = "This item can't be played."
+                return
+            }
+            url = s.first
+            isTranscode = s.second
+            badge = when {
+                !s.second -> "Direct Play"
+                quality.kbps == null -> "Direct Stream"
+                else -> "Transcode · " + quality.label.substringBefore(" ")
+            }
+        }
+        playUrl(url, start)
+    }
+
+    private fun playUrl(url: String, start: Long) {
+        val mi = MediaItem.Builder().setUri(url).apply {
+            if (url.contains(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8)
+        }.build()
+        player.setMediaItem(mi, start)
+        player.prepare()
+        player.playWhenReady = true
+        if (start != C.TIME_UNSET) position = start
+    }
+
+    // ---------- Live TV ----------
+
+    fun tune(ch: LiveChannel) {
+        panel = Panel.None
+        scope.launch {
+            endLiveSession()
+            liveChannel = ch
+            error = null
+            buffering = true
+            badge = "LIVE"
+            triedDirect = false
+            session = UUID.randomUUID().toString()
+            val a = api
+            if (a == null) {
+                error = "Not connected to a server."
+                return@launch
+            }
+            try {
+                val (path, part) = a.tune(ch, session)
+                if (stopped || liveChannel?.id != ch.id) return@launch
+                liveSessionPath = path
+                liveDirectKey = part
+                isTranscode = true
+                playUrl(a.liveStreamUrl(path, session), C.TIME_UNSET)
+            } catch (e: Exception) {
+                error = e.message ?: "Plex couldn't tune that channel."
+                buffering = false
+            }
+            poke()
+        }
+    }
+
+    private suspend fun endLiveSession() {
+        val path = liveSessionPath ?: return
+        val a = api ?: return
+        liveSessionPath = null
+        player.stop()
+        runCatching { a.endLive(path, session) }
+    }
+
+    // ---------- Ticking & errors ----------
+
+    private fun tick() {
+        if (stopped) return
+        tickCount++
+        val v = readVolume()
+        if (kotlin.math.abs(v - volume) > 0.01f) volume = v
+        if (showStats && tickCount % 2 == 0) refreshStats()
+        val pos = player.currentPosition
+        val now = System.currentTimeMillis()
+        if (isLive) {
+            val path = liveSessionPath
+            val a = api
+            if (now - lastReport > 10_000 && path != null && a != null) {
+                lastReport = now
+                val s = session
+                val state = if (isPlaying) "playing" else "paused"
+                app.scope.launch { runCatching { a.liveTimeline(path, s, state, pos) } }
+            }
+            return
+        }
+        if (!scrubbing) position = pos
+        intro?.let { (s, e) ->
+            val show = pos >= s && pos < e - 1000
+            if (show != showSkipIntro) showSkipIntro = show
+        }
+        val nearEnd = credits?.let { pos >= it } ?: (duration > 60_000 && pos > duration - 30_000)
+        val up = nearEnd && nextEpisode != null
+        if (up != showNextUp) showNextUp = up
+        if (now - lastReport > 10_000) {
+            lastReport = now
+            report(if (isPlaying) "playing" else "paused")
+        }
+    }
+
+    private fun onError(e: PlaybackException) {
+        val key = liveDirectKey
+        val a = api
+        if (isLive && !triedDirect && key != null && a != null) {
+            triedDirect = true
+            isTranscode = false
+            playUrl(a.url(key, token = true), C.TIME_UNSET)
+            return
+        }
+        error = "Playback failed (${e.errorCodeName})."
+        buffering = false
+    }
+
+    private fun onEnded() {
+        when {
+            isLive -> finished = true
+            nextEpisode != null -> playNext()
+            else -> finished = true
+        }
+    }
+
+    // ---------- Controls ----------
+
+    fun togglePlay() {
+        if (player.isPlaying) player.pause() else player.play()
+        poke()
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val upper = if (duration > 0) duration else Long.MAX_VALUE
+        val t = (player.currentPosition + deltaMs).coerceIn(0L, upper)
+        player.seekTo(t)
+        position = t
+        flash = if (deltaMs < 0) -1 else 1
+        flashJob?.cancel()
+        flashJob = scope.launch {
+            delay(600)
+            flash = 0
+        }
+        poke()
+    }
+
+    fun onScrub(v: Float) {
+        scrubbing = true
+        scrubPos = v
+        poke()
+    }
+
+    fun onScrubEnd() {
+        player.seekTo(scrubPos.toLong())
+        position = scrubPos.toLong()
+        scrubbing = false
+        poke()
+    }
+
+    fun skipIntro() {
+        val (_, end) = intro ?: return
+        player.seekTo(end)
+        showSkipIntro = false
+    }
+
+    fun toggleControls() {
+        if (controlsVisible) hideControls() else poke()
+    }
+
+    fun hideControls() {
+        hideJob?.cancel()
+        controlsVisible = false
+    }
+
+    fun open(p: Panel) {
+        panel = p
+        poke()
+    }
+
+    fun closePanel() {
+        panel = Panel.None
+        poke()
+    }
+
+    /** Shows the controls and restarts the 4-second auto-hide timer. */
+    fun poke() {
+        controlsVisible = true
+        hideJob?.cancel()
+        hideJob = scope.launch {
+            delay(4000)
+            if (player.isPlaying && !scrubbing && panel == Panel.None) controlsVisible = false
+        }
+    }
+
+    // ---------- Tracks, quality, episodes ----------
+
+    fun selectAudio(id: Int) = changeStreams(audio = id, subtitle = null)
+
+    fun selectSubtitle(id: Int) = changeStreams(audio = null, subtitle = id)
+
+    private fun changeStreams(audio: Int?, subtitle: Int?) {
+        val a = api ?: return
+        val i = item ?: return
+        val part = i.partId ?: return
+        if (localFile != null) return
+        val at = player.currentPosition
+        scope.launch {
+            try {
+                a.setStreams(part, audio, subtitle)
+                runCatching { a.metadata(i.ratingKey, markers = true) }.getOrNull()?.let { item = it }
+                if (audio != null) forceTranscode = true
+                endSession()
+                startStream(at)
+            } catch (e: Exception) {
+                error = e.message
+            }
+            closePanel()
+        }
+    }
+
+    fun chooseQuality(q: Quality) {
+        if (q == quality || localFile != null) {
+            closePanel()
+            return
+        }
+        quality = q
+        val at = player.currentPosition
+        scope.launch {
+            endSession()
+            startStream(at)
+            closePanel()
+        }
+    }
+
+    fun playEpisode(ep: Item) {
+        panel = Panel.None
+        localFile = app.downloads.localPath(ep.ratingKey)
+        forceTranscode = false
+        scope.launch { load(ep, null) }
+    }
+
+    fun playNext() {
+        nextEpisode?.let { playEpisode(it) }
+    }
+
+    // ---------- Reporting ----------
+
+    private fun report(state: String) {
+        val a = api ?: return
+        val i = item ?: return
+        val pos = player.currentPosition
+        if (pos <= 0) return
+        val d = duration
+        app.scope.launch { runCatching { a.timeline(i.ratingKey, state, pos, d) } }
+    }
+
+    /** Reports the end of the current item and frees the server's transcoder. */
+    private fun endSession() {
+        val i = item ?: return
+        if (player.currentMediaItem == null) return
+        report("stopped")
+        val a = api
+        if (a != null) {
+            val pos = player.currentPosition
+            if (duration > 0 && pos.toFloat() / duration > 0.9f) {
+                app.scope.launch { runCatching { a.setWatched(i.ratingKey, true) } }
+            }
+            if (isTranscode) {
+                val s = session
+                app.scope.launch { runCatching { a.stopTranscode(s) } }
+            }
+        }
+        player.stop()
+    }
+
+    fun stop() {
+        if (stopped) return
+        endSession()
+        val path = liveSessionPath
+        val a = api
+        if (path != null && a != null) {
+            val s = session
+            liveSessionPath = null
+            app.scope.launch { a.endLive(path, s) }
+        }
+        stopped = true
+        hideJob?.cancel()
+        scope.cancel()
+        player.release()
+    }
+}
+
+// ---------- Screen ----------
+
+@OptIn(UnstableApi::class)
+@Composable
+fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val ctl = remember(req.id) { PlaybackController(context, app) }
+
+    LaunchedEffect(req.id) {
+        ctl.start(req)
+        ctl.poke()
+    }
+
+    val activity = remember { context.findActivity() }
+
+    DisposableEffect(req.id) {
+        val window = activity?.window
+        val oldOrientation = activity?.requestedOrientation
+        if (!app.isTv) activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Start the brightness slider where the screen is now.
+        val wb = window?.attributes?.screenBrightness ?: -1f
+        ctl.brightness = if (wb >= 0f) wb else runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+        }.getOrDefault(0.5f)
+        // Leaving the app while watching shrinks the video to a mini player.
+        if (!app.isTv) runCatching { activity?.setPictureInPictureParams(pipParams(autoEnter = true)) }
+        val insets = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        insets?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insets?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            if (!app.isTv) runCatching { activity?.setPictureInPictureParams(pipParams(autoEnter = false)) }
+            window?.attributes = window?.attributes?.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+            ctl.stop()
+            insets?.show(WindowInsetsCompat.Type.systemBars())
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activity?.requestedOrientation = oldOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            app.playbackEnded()
+        }
+    }
+
+    LaunchedEffect(ctl.brightness, ctl.brightnessTouched) {
+        if (ctl.brightnessTouched) {
+            val w = activity?.window ?: return@LaunchedEffect
+            w.attributes = w.attributes.apply { screenBrightness = ctl.brightness }
+        }
+    }
+
+    LaunchedEffect(ctl.portrait) {
+        if (!app.isTv) {
+            activity?.requestedOrientation = if (ctl.portrait) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+    }
+
+    BackHandler {
+        when {
+            ctl.panel != Panel.None -> ctl.closePanel()
+            app.isTv && ctl.controlsVisible -> ctl.hideControls()
+            else -> onClose()
+        }
+    }
+
+    // TV remote: with the controls hidden, the D-pad drives playback directly.
+    val rootFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    LaunchedEffect(ctl.controlsVisible, ctl.panel) {
+        if (!app.isTv) return@LaunchedEffect
+        delay(80)
+        runCatching {
+            if (ctl.controlsVisible && ctl.panel == Panel.None) playFocus.requestFocus() else if (ctl.panel == Panel.None) rootFocus.requestFocus()
+        }
+    }
+
+    val inPip = app.inPip
+
+    LaunchedEffect(ctl.finished) { if (ctl.finished) onClose() }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(rootFocus)
+            .onPreviewKeyEvent { e ->
+                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (e.key) {
+                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { ctl.togglePlay(); true }
+                    Key.MediaFastForward -> { if (!ctl.isLive) ctl.seekBy(10_000); true }
+                    Key.MediaRewind -> { if (!ctl.isLive) ctl.seekBy(-10_000); true }
+                    else -> if (!ctl.controlsVisible && ctl.panel == Panel.None) {
+                        when (e.key) {
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { ctl.togglePlay(); true }
+                            Key.DirectionLeft -> { if (!ctl.isLive) ctl.seekBy(-10_000) else ctl.poke(); true }
+                            Key.DirectionRight -> { if (!ctl.isLive) ctl.seekBy(10_000) else ctl.poke(); true }
+                            Key.DirectionUp, Key.DirectionDown -> { ctl.poke(); true }
+                            else -> false
+                        }
+                    } else {
+                        ctl.poke()
+                        false
+                    }
+                }
+            }
+            .focusable(),
+    ) {
+        AndroidView(
+            factory = { c ->
+                PlayerView(c).apply {
+                    player = ctl.player
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    setKeepContentOnPlayerReset(true)
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Tap to show/hide, double-tap a side to skip 10 s.
+        Row(Modifier.fillMaxSize()) {
+            for (delta in listOf(-10_000L, 10_000L)) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pointerInput(ctl.isLive) {
+                            detectTapGestures(
+                                onTap = { ctl.toggleControls() },
+                                onDoubleTap = { if (!ctl.isLive) ctl.seekBy(delta) },
+                            )
+                        },
+                )
+            }
+        }
+
+        if (inPip) return@Box
+
+        if (ctl.flash != 0) {
+            Icon(
+                if (ctl.flash < 0) Icons.Filled.Replay10 else Icons.Filled.Forward10, null,
+                tint = Color.White,
+                modifier = Modifier
+                    .align(if (ctl.flash < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 80.dp)
+                    .size(80.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                    .padding(18.dp),
+            )
+        }
+
+        if (ctl.buffering && ctl.error == null) {
+            CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+        }
+
+        AnimatedVisibility(
+            visible = ctl.controlsVisible && ctl.panel == Panel.None,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Controls(ctl, app, playFocus, onClose) { activity?.let { enterMiniPlayer(it) } }
+        }
+
+        ActionPills(ctl, Modifier.align(Alignment.BottomEnd))
+
+        if (ctl.showStats && ctl.panel == Panel.None) StatsOverlay(ctl, Modifier.align(Alignment.TopStart))
+
+        if (ctl.panel != Panel.None) SidePanel(app, ctl)
+
+        ctl.error?.let { e ->
+            Column(
+                Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = 420.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(e, color = Color.White, textAlign = TextAlign.Center)
+                OutlinedButton(onClick = onClose) { Text("Close") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsOverlay(ctl: PlaybackController, modifier: Modifier) {
+    Column(
+        modifier
+            .safeDrawingPadding()
+            .padding(start = 20.dp, top = 64.dp)
+            .width(320.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.75f))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Stats for nerds", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Icon(
+                Icons.Filled.Close, "Hide stats", tint = Color.White,
+                modifier = Modifier
+                    .size(28.dp)
+                    .tvFocus()
+                    .clickable { ctl.toggleStats() }
+                    .padding(6.dp),
+            )
+        }
+        ctl.stats.forEach { (k, v) ->
+            Row {
+                Text(k, color = Color(0xFFB3B3B3), fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(110.dp))
+                Text(v, color = Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            }
+        }
+    }
+}
+
+/** Netflix-style vertical level for brightness and volume: drag up or down on it. */
+@Composable
+private fun VerticalLevel(value: Float, icon: ImageVector, label: String, onChange: (Float) -> Unit) {
+    val change by rememberUpdatedState(onChange)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(
+            Modifier
+                .width(44.dp)
+                .height(150.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { o -> change(1f - o.y / size.height) }
+                }
+                .pointerInput(Unit) {
+                    detectDragGestures(onDragStart = { o -> change(1f - o.y / size.height) }) { c, _ ->
+                        change(1f - c.position.y / size.height)
+                    }
+                },
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Box(
+                Modifier
+                    .width(5.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color.White.copy(alpha = 0.25f)),
+            )
+            Box(
+                Modifier
+                    .width(5.dp)
+                    .fillMaxHeight(value.coerceIn(0.03f, 1f))
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color.White),
+            )
+        }
+        Icon(icon, label, tint = Color.White, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun Controls(
+    ctl: PlaybackController,
+    app: AppState,
+    playFocus: FocusRequester,
+    onClose: () -> Unit,
+    onMiniPlayer: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { ctl.hideControls() },
+    ) {
+        if (!app.isTv) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(horizontal = 28.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                VerticalLevel(ctl.brightness, Icons.Filled.BrightnessHigh, "Brightness") { ctl.changeBrightness(it) }
+                Spacer(Modifier.weight(1f))
+                VerticalLevel(ctl.volume, Icons.AutoMirrored.Filled.VolumeUp, "Volume") { ctl.changeVolume(it) }
+            }
+        }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
+            // Top bar
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close player", tint = Color.White) }
+                Column(Modifier.weight(1f)) {
+                    Text(ctl.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ctl.subtitle?.let { Text(it, color = Color(0xFFCCCCCC), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+                if (ctl.isLive) {
+                    Text(
+                        "LIVE", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp,
+                        modifier = Modifier
+                            .background(Color(0xFFE50914), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                } else if (ctl.badge.isNotEmpty()) {
+                    Text(
+                        ctl.badge, color = Brand, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
+                        modifier = Modifier
+                            .border(1.dp, Brand, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                IconButton(onClick = { ctl.toggleStats() }) { Icon(Icons.Filled.Info, "Stats for nerds", tint = Color.White) }
+                if (!app.isTv) {
+                    IconButton(onClick = { ctl.togglePortrait() }) {
+                        Icon(Icons.Filled.ScreenRotation, if (ctl.portrait) "Watch in landscape" else "Watch in portrait", tint = Color.White)
+                    }
+                    IconButton(onClick = onMiniPlayer) { Icon(Icons.Filled.PictureInPictureAlt, "Mini player", tint = Color.White) }
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            // Centre
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(56.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!ctl.isLive) {
+                    IconButton(onClick = { ctl.seekBy(-10_000) }, Modifier.size(56.dp)) {
+                        Icon(Icons.Filled.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(36.dp))
+                    }
+                }
+                IconButton(
+                    onClick = { ctl.togglePlay() },
+                    modifier = Modifier
+                        .focusRequester(playFocus)
+                        .size(76.dp)
+                        .background(Color.White.copy(alpha = 0.15f), CircleShape),
+                ) {
+                    Icon(
+                        if (ctl.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        if (ctl.isPlaying) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(44.dp),
+                    )
+                }
+                if (!ctl.isLive) {
+                    IconButton(onClick = { ctl.seekBy(10_000) }, Modifier.size(56.dp)) {
+                        Icon(Icons.Filled.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(36.dp))
+                    }
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            if (ctl.isLive) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ctl.liveChannel?.now?.let { ProgressLine(it.progress(), Modifier.widthIn(max = 260.dp)) }
+                    Spacer(Modifier.weight(1f))
+                    BarButton("Channels", Icons.AutoMirrored.Filled.List) { ctl.open(Panel.Channels) }
+                }
+            } else {
+                // Scrubber
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val shown = if (ctl.scrubbing) ctl.scrubPos.toLong() else ctl.position
+                    Text(timeString(shown), color = Color.White, fontSize = 12.sp)
+                    Slider(
+                        value = shown.toFloat().coerceIn(0f, maxOf(ctl.duration, 1L).toFloat()),
+                        onValueChange = { ctl.onScrub(it) },
+                        onValueChangeFinished = { ctl.onScrubEnd() },
+                        valueRange = 0f..maxOf(ctl.duration, 1L).toFloat(),
+                        colors = SliderDefaults.colors(thumbColor = Brand, activeTrackColor = Brand, inactiveTrackColor = Color.White.copy(alpha = 0.3f)),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("-" + timeString(maxOf(ctl.duration - shown, 0L)), color = Color.White, fontSize = 12.sp)
+                }
+                // Bottom bar
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    if (ctl.episodes.isNotEmpty()) BarButton("Episodes", Icons.Filled.VideoLibrary) { ctl.open(Panel.Episodes) }
+                    BarButton("Audio & Subtitles", Icons.Filled.Subtitles) { ctl.open(Panel.AudioSubs) }
+                    BarButton("Quality", Icons.Filled.HighQuality) { ctl.open(Panel.Quality) }
+                    if (ctl.nextEpisode != null) BarButton("Next Episode", Icons.Filled.SkipNext) { ctl.playNext() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BarButton(title: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .tvFocus()
+            .clickable(onClick = onClick)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, null, tint = Color.White)
+        Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+    }
+}
+
+/** Skip Intro / Next Episode stay visible even when the controls are hidden. */
+@Composable
+private fun ActionPills(ctl: PlaybackController, modifier: Modifier) {
+    val bottom = if (ctl.controlsVisible) 110.dp else 36.dp
+    val next = ctl.nextEpisode
+    val (label, action) = when {
+        ctl.showSkipIntro -> "Skip Intro" to { ctl.skipIntro() }
+        ctl.showNextUp && next != null -> "▶  Next Episode · ${next.episodeLabel}" to { ctl.playNext() }
+        else -> return
+    }
+    Text(
+        label, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+        modifier = modifier
+            .safeDrawingPadding()
+            .padding(end = 28.dp, bottom = bottom)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.White)
+            .clickable(onClick = action)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+    )
+}
+
+@Composable
+private fun SidePanel(app: AppState, ctl: PlaybackController) {
+    Row(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .background(Color.Black.copy(alpha = 0.35f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { ctl.closePanel() },
+        )
+        Column(
+            Modifier
+                .width(360.dp)
+                .fillMaxHeight()
+                .background(Color(0xFF1A1A1A))
+                .safeDrawingPadding()
+                .padding(horizontal = 16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val t = when (ctl.panel) {
+                    Panel.AudioSubs -> "Audio & Subtitles"
+                    Panel.Quality -> "Quality"
+                    Panel.Episodes -> "Season ${ctl.item?.parentIndex ?: 1}"
+                    Panel.Channels -> "Channels"
+                    Panel.None -> ""
+                }
+                Text(t, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = { ctl.closePanel() }) { Icon(Icons.Filled.Close, "Close", tint = Color.White) }
+            }
+            LazyColumn {
+                when (ctl.panel) {
+                    Panel.AudioSubs -> {
+                        if (ctl.isLocal) {
+                            item { Text("This is a downloaded file, so its tracks can't be changed.", color = Color(0xFFA3A3A3), fontSize = 13.sp) }
+                        }
+                        item { PanelHeader("Audio") }
+                        items(ctl.audioStreams) { s ->
+                            OptionRow(s.label, s.id == ctl.selectedAudio, !ctl.isLocal) { ctl.selectAudio(s.id) }
+                        }
+                        item { PanelHeader("Subtitles") }
+                        item { OptionRow("Off", ctl.selectedSubtitle == 0, !ctl.isLocal) { ctl.selectSubtitle(0) } }
+                        items(ctl.subtitleStreams) { s ->
+                            OptionRow(s.label, s.id == ctl.selectedSubtitle, !ctl.isLocal) { ctl.selectSubtitle(s.id) }
+                        }
+                    }
+                    Panel.Quality -> {
+                        items(Quality.all) { q -> OptionRow(q.label, q == ctl.quality, !ctl.isLocal) { ctl.chooseQuality(q) } }
+                        item {
+                            Text(
+                                "Lower quality uses less data. Original plays the file as-is when the phone supports it.",
+                                color = Color(0xFFA3A3A3), fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    }
+                    Panel.Episodes -> items(ctl.seasonEpisodes) { ep ->
+                        val current = ep.ratingKey == ctl.item?.ratingKey
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .tvFocus()
+                                .clickable { ctl.playEpisode(ep) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(Modifier.size(110.dp, 62.dp).clip(RoundedCornerShape(4.dp))) {
+                                PlexImage(app, ep.thumb, 220, 124, Modifier.fillMaxSize())
+                                ep.progress?.let { ProgressLine(it, Modifier.align(Alignment.BottomCenter)) }
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${ep.index ?: 0}. ${ep.title}", maxLines = 2, fontSize = 14.sp,
+                                    color = if (current) Brand else Color.White,
+                                    fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                )
+                                Text(formatDuration(ep.duration), color = Color(0xFFA3A3A3), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Panel.Channels -> items(ctl.channels) { ch ->
+                        val current = ch.id == ctl.liveChannel?.id
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .tvFocus()
+                                .clickable { ctl.tune(ch) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            PlexImage(app, ch.thumb, 120, 76, Modifier.size(56.dp, 35.dp).clip(RoundedCornerShape(3.dp)))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    ch.label, maxLines = 1, fontSize = 14.sp,
+                                    color = if (current) Brand else Color.White,
+                                    fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                )
+                                ch.now?.let { Text(it.title, color = Color(0xFFA3A3A3), fontSize = 12.sp, maxLines = 1) }
+                            }
+                        }
+                    }
+                    Panel.None -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelHeader(text: String) {
+    Text(
+        text.uppercase(), color = Color(0xFFA3A3A3), fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun OptionRow(title: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .tvFocus()
+            .clickable(enabled = enabled, onClick = onClick)
+            .heightIn(min = 44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(20.dp)) {
+            if (selected) Icon(Icons.Filled.Check, null, tint = Brand)
+        }
+        Text(
+            title, color = Color.White, fontSize = 14.sp, maxLines = 2,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
+    }
+}

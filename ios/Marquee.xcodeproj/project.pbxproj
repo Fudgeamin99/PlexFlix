@@ -1,0 +1,282 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		22110088073BDC391E7A3A07 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37E24F9E42C56E318E70670A /* AppState.swift */; };
+		899263BFB497BE49F34FB861 /* BrowseViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25A4A1C9EBD44BA90CD207B4 /* BrowseViews.swift */; };
+		930CDADFC2689DB47D75D8A7 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 314E60EC99E978EE0A07ED8A /* Components.swift */; };
+		CE5B80CA5ECC7F6863DDC723 /* DetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8622E4052EF7C97116FF97 /* DetailView.swift */; };
+		BADBE7C232D6882A8B7E57D9 /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC636CA3A6B9D161FF65ECA /* DownloadManager.swift */; };
+		EE4D40883B4A208D4C4E2F3B /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 802C3770D479A08BC3E93ECF /* HomeView.swift */; };
+		5B2C200EDE17773CFEAB2D73 /* MarqueeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D96F62056CF8EEB610A4DBD /* MarqueeApp.swift */; };
+		B6977B13AE8B58A56856F3AC /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FA54DBACCE8907CC2EDEA70 /* Models.swift */; };
+		CABA9AC8D66881A6C2331834 /* PlayerScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED071E55B4B473E9E0AEC86A /* PlayerScreen.swift */; };
+		842B7FCA9FAE1B290CB17DB6 /* PlexAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA64AF58955CED2ECE877F09 /* PlexAPI.swift */; };
+		D2CCD21D41EE022DCD742A59 /* SignInViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1800E170EF498A87AC9D4B1 /* SignInViews.swift */; };
+		A811C32696D3B5599BC855D8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 75DBB4464B76B5C566A43050 /* Assets.xcassets */; };
+		CB7BD2C0817D0ED2AC8F674C /* LiveTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C99CEF821A0D184C607FF4A /* LiveTV.swift */; };
+		FD010F0BC299F1A17011E088 /* Updates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6993F3183CD6831D503875CE /* Updates.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		37E24F9E42C56E318E70670A /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		25A4A1C9EBD44BA90CD207B4 /* BrowseViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseViews.swift; sourceTree = "<group>"; };
+		314E60EC99E978EE0A07ED8A /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
+		CB8622E4052EF7C97116FF97 /* DetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailView.swift; sourceTree = "<group>"; };
+		7BC636CA3A6B9D161FF65ECA /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadManager.swift; sourceTree = "<group>"; };
+		802C3770D479A08BC3E93ECF /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		5D96F62056CF8EEB610A4DBD /* MarqueeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarqueeApp.swift; sourceTree = "<group>"; };
+		5FA54DBACCE8907CC2EDEA70 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		ED071E55B4B473E9E0AEC86A /* PlayerScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerScreen.swift; sourceTree = "<group>"; };
+		EA64AF58955CED2ECE877F09 /* PlexAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexAPI.swift; sourceTree = "<group>"; };
+		C1800E170EF498A87AC9D4B1 /* SignInViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInViews.swift; sourceTree = "<group>"; };
+		75DBB4464B76B5C566A43050 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BE7F488327E2A738C076C3EC /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		655BFED9F856FC7F6C600555 /* Marquee.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Marquee.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9C99CEF821A0D184C607FF4A /* LiveTV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTV.swift; sourceTree = "<group>"; };
+		6993F3183CD6831D503875CE /* Updates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updates.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		8F51EF3B9040A527832BEBBA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FAD58DE7366495DB4650CFEF = {
+			isa = PBXGroup;
+			children = (
+				25D902C24283AB8CFBAC54DF /* Marquee */,
+				86024CAD1E83101D97359D73 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		86024CAD1E83101D97359D73 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				655BFED9F856FC7F6C600555 /* Marquee.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		25D902C24283AB8CFBAC54DF /* Marquee */ = {
+			isa = PBXGroup;
+			children = (
+				37E24F9E42C56E318E70670A /* AppState.swift */,
+				25A4A1C9EBD44BA90CD207B4 /* BrowseViews.swift */,
+				314E60EC99E978EE0A07ED8A /* Components.swift */,
+				CB8622E4052EF7C97116FF97 /* DetailView.swift */,
+				7BC636CA3A6B9D161FF65ECA /* DownloadManager.swift */,
+				802C3770D479A08BC3E93ECF /* HomeView.swift */,
+				5D96F62056CF8EEB610A4DBD /* MarqueeApp.swift */,
+				5FA54DBACCE8907CC2EDEA70 /* Models.swift */,
+				ED071E55B4B473E9E0AEC86A /* PlayerScreen.swift */,
+				EA64AF58955CED2ECE877F09 /* PlexAPI.swift */,
+				C1800E170EF498A87AC9D4B1 /* SignInViews.swift */,
+				9C99CEF821A0D184C607FF4A /* LiveTV.swift */,
+				6993F3183CD6831D503875CE /* Updates.swift */,
+				75DBB4464B76B5C566A43050 /* Assets.xcassets */,
+				BE7F488327E2A738C076C3EC /* Info.plist */,
+			);
+			path = Marquee;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		42AEFBAE01D2DFD981F7DA7D /* Marquee */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD5B959833E219C36151D647 /* Build configuration list for PBXNativeTarget "Marquee" */;
+			buildPhases = (
+				0F78FE532035D122ED352DBA /* Sources */,
+				8F51EF3B9040A527832BEBBA /* Frameworks */,
+				9B207167E5381C47682C6B4F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Marquee;
+			productName = Marquee;
+			productReference = 655BFED9F856FC7F6C600555 /* Marquee.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					42AEFBAE01D2DFD981F7DA7D = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = 2CA666E9AB7FD185F98B8152 /* Build configuration list for PBXProject "Marquee" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = FAD58DE7366495DB4650CFEF;
+			productRefGroup = 86024CAD1E83101D97359D73 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				42AEFBAE01D2DFD981F7DA7D /* Marquee */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		9B207167E5381C47682C6B4F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A811C32696D3B5599BC855D8 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0F78FE532035D122ED352DBA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				22110088073BDC391E7A3A07 /* AppState.swift in Sources */,
+				899263BFB497BE49F34FB861 /* BrowseViews.swift in Sources */,
+				930CDADFC2689DB47D75D8A7 /* Components.swift in Sources */,
+				CE5B80CA5ECC7F6863DDC723 /* DetailView.swift in Sources */,
+				BADBE7C232D6882A8B7E57D9 /* DownloadManager.swift in Sources */,
+				EE4D40883B4A208D4C4E2F3B /* HomeView.swift in Sources */,
+				5B2C200EDE17773CFEAB2D73 /* MarqueeApp.swift in Sources */,
+				B6977B13AE8B58A56856F3AC /* Models.swift in Sources */,
+				FD010F0BC299F1A17011E088 /* Updates.swift in Sources */,
+				CB7BD2C0817D0ED2AC8F674C /* LiveTV.swift in Sources */,
+				CABA9AC8D66881A6C2331834 /* PlayerScreen.swift in Sources */,
+				842B7FCA9FAE1B290CB17DB6 /* PlexAPI.swift in Sources */,
+				D2CCD21D41EE022DCD742A59 /* SignInViews.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		2D53B50AE2273FABAAF8B8FA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				GCC_OPTIMIZATION_LEVEL = 0;
+			};
+			name = Debug;
+		};
+		D4B2141B77146EF47E948847 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		FA7C752E798F561D7D156D98 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Marquee/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.marquee.plexclient;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		22F75101C717335ACF4089A0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Marquee/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.marquee.plexclient;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2CA666E9AB7FD185F98B8152 /* Build configuration list for PBXProject "Marquee" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2D53B50AE2273FABAAF8B8FA /* Debug */,
+				D4B2141B77146EF47E948847 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DD5B959833E219C36151D647 /* Build configuration list for PBXNativeTarget "Marquee" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FA7C752E798F561D7D156D98 /* Debug */,
+				22F75101C717335ACF4089A0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}

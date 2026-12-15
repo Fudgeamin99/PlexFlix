@@ -1,0 +1,60 @@
+name: Android & TV app (.apk)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the build number
+        # Starts at 101 so it is higher than the test builds made before this repo existed.
+        run: echo "BUILD_NUMBER=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew assembleDebug --console=plain 2>&1 | tee build.log
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk PlexFlix.apk
+          gh release create "android-$BUILD_NUMBER" PlexFlix.apk \
+            --target "${{ github.sha }}" \
+            --title "PlexFlix for Android & TV · build $BUILD_NUMBER" \
+            --notes "Open PlexFlix.apk on your phone or TV to install, or use More › Check for updates inside the app."
+
+      - name: Save result to the build-output-android branch
+        if: always()
+        run: |
+          mkdir -p out
+          [ -f PlexFlix.apk ] && cp PlexFlix.apk out/ || true
+          [ -f android/build.log ] && grep -E "^e: |error:|What went wrong" -A3 android/build.log | head -300 > out/errors.txt || true
+          echo "${{ job.status }} build $BUILD_NUMBER ${{ github.sha }}" > out/status.txt
+          cd out
+          git init -q -b build-output-android
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A && git commit -qm "Android build $BUILD_NUMBER"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" build-output-android

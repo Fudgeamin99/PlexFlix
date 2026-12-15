@@ -1,0 +1,68 @@
+name: iPhone app (.ipa)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the build number
+        # Starts at 101 so it is higher than the test builds made before this repo existed.
+        run: echo "BUILD=$((100 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
+
+      - name: Build (unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project Marquee.xcodeproj \
+            -target Marquee \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=$BUILD MARKETING_VERSION=1.0.$BUILD \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Release-iphoneos/Marquee.app
+
+      - name: Package .ipa
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/Marquee.app Payload/
+          zip -qry PlexFlix.ipa Payload
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "ios-$BUILD" ios/PlexFlix.ipa \
+            --target "${{ github.sha }}" \
+            --title "PlexFlix for iPhone · build $BUILD" \
+            --notes "Install PlexFlix.ipa with Sideloadly using your Apple ID. Your sign-in is kept when you install over an older build."
+
+      - name: Save result to the build-output-ios branch
+        if: always()
+        run: |
+          mkdir -p out
+          [ -f ios/PlexFlix.ipa ] && cp ios/PlexFlix.ipa out/ || true
+          [ -f ios/build.log ] && grep -E "error:" ios/build.log | sort -u | head -200 > out/errors.txt || true
+          echo "${{ job.status }} build $BUILD ${{ github.sha }}" > out/status.txt
+          cd out
+          git init -q -b build-output-ios
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A && git commit -qm "iOS build $BUILD"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" build-output-ios

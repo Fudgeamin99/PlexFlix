@@ -1,0 +1,12 @@
+.DS_Store
+ios/build/
+ios/Payload/
+*.ipa
+xcuserdata/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/build.log
+.idea/
+*.iml

@@ -1,0 +1,77 @@
+name: Build check (pull requests)
+
+# Builds both apps for a pull request without publishing anything, so a change can be
+# checked before it reaches main. (Every push to main publishes a release that the apps
+# offer as an update.)
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "ios/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build APK (not published)
+        working-directory: android
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew assembleDebug --console=plain 2>&1 | tee build.log
+
+      - name: Show compile errors
+        if: failure()
+        working-directory: android
+        run: |
+          errors=$(grep -E "^e: |What went wrong" -A2 build.log | head -60 || true)
+          [ -n "$errors" ] || errors="$(tail -40 build.log)"
+          msg=$(printf '%s\n' "$errors" | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
+          echo "::error title=Android build failed::${msg}"
+
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (unsigned, not published)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project Marquee.xcodeproj \
+            -target Marquee \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Release-iphoneos/Marquee.app
+
+      - name: Show compile errors
+        if: failure()
+        working-directory: ios
+        run: |
+          errors=$(grep -E "error:" build.log | sort -u | head -60 || true)
+          [ -n "$errors" ] || errors="$(tail -40 build.log)"
+          msg=$(printf '%s\n' "$errors" | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
+          echo "::error title=iPhone build failed::${msg}"

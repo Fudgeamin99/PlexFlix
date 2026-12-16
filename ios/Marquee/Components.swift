@@ -57,23 +57,74 @@ struct PosterCard: View {
     }
 }
 
+/// Continue Watching card: a clean 16:9 thumbnail with the progress line, then title and "S2 · E4 · 23m left".
 struct LandscapeCard: View {
     let item: PlexItem
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            PlexImage(path: item.landscapePath, width: 400, height: 224)
-                .frame(width: 200, height: 112)
+        VStack(alignment: .leading, spacing: 8) {
+            PlexImage(path: item.landscapePath, width: 336, height: 188)
+                .frame(width: 168, height: 94)
                 .clipped()
-                .overlay(Image(systemName: "play.circle").font(.title).foregroundColor(.white.opacity(0.9)))
                 .overlay(alignment: .bottom) {
                     if let f = item.progressFraction { ProgressBarView(fraction: f) }
                 }
-                .cornerRadius(6)
-            Text(item.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-            Text(item.cardSubtitle).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                .cornerRadius(8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.displayTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Text(item.cardSubtitle).font(.system(size: 12)).foregroundColor(.secondary).lineLimit(1)
+            }
         }
-        .frame(width: 200, alignment: .leading)
+        .frame(width: 168, alignment: .leading)
+    }
+}
+
+/// Red bar at the top of Home when a newer build is out; tapping it opens More, where Install is waiting.
+struct UpdateBanner: View {
+    @EnvironmentObject var app: AppState
+    let update: Updates.Release
+
+    var body: some View {
+        Button {
+            app.selectedTab = 4
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.clockwise").font(.system(size: 17, weight: .semibold))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("PlexFlix build \(String(update.build)) is available").font(.system(size: 14, weight: .bold))
+                    Text("Get it from More › Install update")
+                        .font(.system(size: 13))
+                        .foregroundColor(Color(red: 1, green: 0.89, blue: 0.89))
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(red: 0.70, green: 0.03, blue: 0.06))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The profile's initials in a small square, beside the server menu; tap to switch profile.
+struct ProfileBadge: View {
+    @EnvironmentObject var app: AppState
+
+    var body: some View {
+        Button {
+            app.switchProfile()
+        } label: {
+            Text(app.profileInitials)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: 32, height: 32)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.18)))
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Switch profile")
     }
 }
 

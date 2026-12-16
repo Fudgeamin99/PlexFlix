@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,7 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -27,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -116,66 +121,102 @@ object Updates {
     }
 }
 
+/**
+ * More › App. When a newer build is known (from the Home banner or a check), a red Install button;
+ * otherwise a "Check for updates" row.
+ */
 @Composable
 fun UpdateSection(app: AppState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val current = remember { Updates.currentBuild(context) }
     var checking by remember { mutableStateOf(false) }
-    var found by remember { mutableStateOf<Updates.Release?>(null) }
+    var found by remember { mutableStateOf(app.update?.takeIf { it.build > current }) }
     var message by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf<Float?>(null) }
-    val current = remember { Updates.currentBuild(context) }
 
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("APP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFA3A3A3))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .tvFocus()
-                .clickable(enabled = !checking && progress == null) {
-                    val f = found
-                    if (f == null) {
-                        checking = true
-                        message = null
-                        scope.launch {
-                            try {
-                                val r = Updates.latest()
-                                if (r != null && r.build > current) found = r else message = "You're on the latest version."
-                            } catch (e: Exception) {
-                                message = "Couldn't check for updates right now."
-                            }
-                            checking = false
-                        }
-                    } else {
-                        progress = 0f
-                        message = null
-                        scope.launch {
-                            message = runCatching { Updates.install(context, f) { progress = it } }
-                                .getOrElse { it.message ?: "Update failed." }
-                            progress = null
-                        }
-                    }
+    fun check() {
+        checking = true
+        message = null
+        scope.launch {
+            try {
+                val r = Updates.latest()
+                if (r != null && r.build > current) {
+                    found = r
+                    app.update = r
+                } else {
+                    message = "You're on the latest version."
                 }
-                .heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(Icons.Filled.SystemUpdate, null, tint = if (found != null) Brand else Color(0xFFA3A3A3))
-            val f = found
-            val p = progress
-            Text(
-                when {
-                    p != null -> "Downloading update… ${(p * 100).toInt()}%"
-                    f != null -> "Install PlexFlix build ${f.build}"
-                    else -> "Check for updates"
-                },
-                color = if (f != null) Brand else Color.White,
-                fontWeight = if (f != null) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.weight(1f),
-            )
-            if (checking || p != null) CircularProgressIndicator(Modifier.size(20.dp), color = Brand, strokeWidth = 2.dp)
+            } catch (e: Exception) {
+                message = "Couldn't check for updates right now."
+            }
+            checking = false
         }
-        message?.let { Text(it, fontSize = 12.sp, color = Color(0xFFA3A3A3)) }
-        Text("This is build $current", fontSize = 12.sp, color = Color(0xFFA3A3A3))
+    }
+
+    fun install(f: Updates.Release) {
+        progress = 0f
+        message = null
+        scope.launch {
+            message = runCatching { Updates.install(context, f) { progress = it } }
+                .getOrElse { it.message ?: "Update failed." }
+            progress = null
+        }
+    }
+
+    val muted = Color(0xFFA3A3A3)
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GroupTitle("App")
+        val f = found
+        val p = progress
+        if (f != null || p != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brand)
+                    .tvFocus(RoundedCornerShape(12.dp))
+                    .clickable(enabled = p == null) { if (f != null) install(f) }
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(Icons.Filled.Refresh, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Text(
+                    if (p != null) "Downloading update… ${(p * 100).toInt()}%" else "Install PlexFlix build ${f?.build ?: ""}",
+                    color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                if (p != null) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Download, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1A1A1A))
+                    .tvFocus(RoundedCornerShape(12.dp))
+                    .clickable(enabled = !checking) { check() }
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Icon(Icons.Filled.SystemUpdate, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                Text("Check for updates", fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                if (checking) CircularProgressIndicator(Modifier.size(20.dp), color = Brand, strokeWidth = 2.dp)
+            }
+        }
+        message?.let { Text(it, fontSize = 12.sp, color = muted, modifier = Modifier.padding(horizontal = 4.dp)) }
+        Text(
+            "This is build $current. Android installs the update itself.",
+            fontSize = 12.sp, lineHeight = 17.sp, color = muted,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
     }
 }

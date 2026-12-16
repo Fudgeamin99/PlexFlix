@@ -277,6 +277,10 @@ struct LiveTVView: View {
 
     var body: some View {
         List {
+            Text("From your tuner · guide for the next 4 hours")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .listRowSeparator(.hidden)
             if loading && channels.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 200)
             }
@@ -318,22 +322,23 @@ struct ChannelRow: View {
     let channel: LiveChannel
 
     var body: some View {
-        HStack(spacing: 12) {
-            PlexImage(path: channel.thumb, width: 160, height: 100)
-                .frame(width: 64, height: 40)
+        HStack(spacing: 14) {
+            PlexImage(path: channel.thumb, width: 160, height: 110)
+                .frame(width: 64, height: 44)
                 .clipped()
-                .cornerRadius(4)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+                .cornerRadius(10)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if !channel.number.isEmpty {
-                        Text(channel.number).font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                        Text(channel.number).font(.system(size: 12, design: .monospaced)).foregroundColor(.secondary)
                     }
-                    Text(channel.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(channel.title).font(.system(size: 15, weight: .bold)).lineLimit(1)
                 }
                 if let now = channel.now {
-                    Text(now.title).font(.footnote).lineLimit(1)
+                    Text(now.title).font(.system(size: 14)).foregroundColor(Color(white: 0.9)).lineLimit(1)
                     ProgressBarView(fraction: now.progress(at: Date()))
-                        .frame(maxWidth: 160)
+                        .frame(maxWidth: 180)
+                        .padding(.vertical, 2)
                     if let next = channel.next {
                         Text("Next: \(next.title)").font(.caption).foregroundColor(.secondary).lineLimit(1)
                     }
@@ -342,9 +347,14 @@ struct ChannelRow: View {
                 }
             }
             Spacer(minLength: 0)
-            Image(systemName: "play.circle").font(.title2).foregroundColor(.brand)
+            Image(systemName: "play.fill")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Color(white: 0.12)))
+                .accessibilityLabel("Watch")
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
     }
 }

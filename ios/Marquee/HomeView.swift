@@ -11,6 +11,9 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if let u = app.update {
+                    UpdateBanner(update: u)
+                }
                 chips
                 if let error {
                     ErrorBox(message: error) {
@@ -33,9 +36,14 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
-                Text("PLEXFLIX").font(.system(size: 20, weight: .heavy)).foregroundColor(.brand)
+                Text("PLEXFLIX").font(.system(size: 24, weight: .black)).foregroundColor(.brand)
             }
-            ToolbarItem(placement: .navigationBarTrailing) { ServerMenu() }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                HStack(spacing: 0) {
+                    ServerMenu()
+                    ProfileBadge()
+                }
+            }
         }
         .task(id: reloadKey) { await load() }
         .refreshable { await load() }
@@ -68,12 +76,14 @@ struct HomeView: View {
             selected = key
         } label: {
             Text(title)
-                .font(.subheadline.weight(on ? .semibold : .regular))
-                .padding(.horizontal, 14)
-                .frame(height: 32)
+                .font(.system(size: 14, weight: .semibold))
+                .padding(.horizontal, 16)
+                .frame(height: 34)
                 .foregroundColor(on ? .black : .white)
                 .background(Capsule().fill(on ? Color.white : Color.clear))
-                .overlay(Capsule().stroke(Color.gray.opacity(on ? 0 : 0.6)))
+                .overlay(Capsule().stroke(on ? Color.clear : Color(white: 0.23), lineWidth: 1))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
     }
 
@@ -103,38 +113,45 @@ struct HeroView: View {
             Color.clear
                 .overlay(PlexImage(path: item.posterPath, width: 760, height: 1140))
                 .clipped()
-            LinearGradient(gradient: Gradient(colors: [.clear, Color.black.opacity(0.9)]),
-                           startPoint: .center, endPoint: .bottom)
+            LinearGradient(
+                gradient: Gradient(stops: [
+                    .init(color: .clear, location: 0.42),
+                    .init(color: Color(white: 0.08).opacity(0.94), location: 0.9),
+                ]),
+                startPoint: .top, endPoint: .bottom
+            )
             VStack(spacing: 10) {
                 Text(item.displayTitle)
-                    .font(.title2.weight(.heavy))
+                    .font(.system(size: 28, weight: .heavy))
                     .multilineTextAlignment(.center)
-                Text(item.metaLine).font(.caption).foregroundColor(Color(white: 0.8))
+                    .lineLimit(2)
+                Text(item.metaLine).font(.system(size: 13)).foregroundColor(Color(white: 0.83))
                 HStack(spacing: 10) {
                     Button {
                         Task { await app.play(item) }
                     } label: {
                         Label("Play", systemImage: "play.fill")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .font(.system(size: 16, weight: .bold))
+                            .frame(maxWidth: .infinity, minHeight: 46)
                             .background(Color.white)
                             .foregroundColor(.black)
-                            .cornerRadius(6)
+                            .cornerRadius(8)
                     }
                     NavigationLink(destination: DetailView(ratingKey: item.detailKey)) {
                         Label("More info", systemImage: "info.circle")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(Color.white.opacity(0.2))
+                            .font(.system(size: 16, weight: .bold))
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(Color.white.opacity(0.18))
                             .foregroundColor(.white)
-                            .cornerRadius(6)
+                            .cornerRadius(8)
                     }
                 }
+                .padding(.top, 4)
             }
             .padding(16)
         }
-        .frame(height: 480)
-        .cornerRadius(12)
+        .frame(height: 420)
+        .cornerRadius(16)
         .padding(.horizontal, 16)
     }
 }

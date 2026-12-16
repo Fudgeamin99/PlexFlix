@@ -253,6 +253,30 @@ final class PlayerModel: ObservableObject {
         }
 
         play(url: url, start: start)
+
+        // A few seconds in, ask the server what it actually decided so the badge is right without opening Playback info.
+        if isTranscode {
+            let started = session
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self, self.session == started, let api = self.api else { return }
+                self.serverInfo = await api.sessionInfo(session: started)
+                self.syncBadge()
+            }
+        }
+    }
+
+    /// The server can transcode a stream that was asked to copy (or the other way round), so once it says what it
+    /// is doing, the badge follows it. Before this, the badge could say Direct Play while Playback info said Transcode.
+    private func syncBadge() {
+        guard !isLocal, !isLive, let v = serverInfo["ts.videoDecision"] else { return }
+        if v == "transcode" {
+            badge = quality.kbps == nil
+                ? "Transcode"
+                : "Transcode · " + (quality.label.components(separatedBy: " ").first ?? "")
+        } else if v == "copy" {
+            badge = "Direct Stream"
+        }
     }
 
     private func play(url: URL, start: Double) {
@@ -314,6 +338,7 @@ final class PlayerModel: ObservableObject {
                     guard let self else { return }
                     if n % 3 == 0, let api = self.api {
                         self.serverInfo = await api.sessionInfo(session: self.session)
+                        self.syncBadge()
                     }
                     self.refreshStats()
                     n += 1
@@ -917,7 +942,7 @@ struct PlayerScreen: View {
                 HStack(spacing: 8) {
                     Circle().fill(Color.green).frame(width: 7, height: 7).opacity(model.statsPulse ? 1 : 0.35)
                     Text("Playback info").font(.footnote.weight(.bold))
-                    Text("live").font(.caption2).foregroundColor(Color(white: 0.6))
+                    Text("live · every second").font(.caption2).foregroundColor(Color(white: 0.64))
                     Spacer()
                     Button { model.toggleStats() } label: {
                         Image(systemName: "xmark").font(.caption.weight(.bold)).frame(width: 32, height: 32)
@@ -932,7 +957,8 @@ struct PlayerScreen: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(sec.title.uppercased())
                                     .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(.brand)
+                                    .kerning(1)
+                                    .foregroundColor(Color(red: 1, green: 0.42, blue: 0.42))
                                 ForEach(sec.rows) { line in
                                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                                         Text(line.label)
@@ -952,7 +978,8 @@ struct PlayerScreen: View {
             }
             .frame(width: min(340, geo.size.width - 24))
             .frame(maxHeight: max(geo.size.height - 76, 120), alignment: .top)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.82)))
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.05).opacity(0.94)))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12), lineWidth: 1))
             .padding(.leading, 12)
             .padding(.top, 64)
             .animation(.easeInOut(duration: 0.4), value: model.statsPulse)
@@ -1041,11 +1068,11 @@ struct PlayerScreen: View {
                     .background(RoundedRectangle(cornerRadius: 4).fill(Color.red))
             } else if !model.badge.isEmpty {
                 Text(model.badge)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.brand)
-                    .padding(.horizontal, 8)
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(badgeTone(model.badge))
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.brand, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(badgeTone(model.badge), lineWidth: 1.5))
             }
             Button { model.toggleStats() } label: {
                 Image(systemName: "info.circle").font(.title3).frame(width: 44, height: 44)
@@ -1065,6 +1092,13 @@ struct PlayerScreen: View {
         }
     }
 
+    /// Direct Play white, Direct Stream blue, Transcode amber: what the server is doing, at a glance.
+    private func badgeTone(_ badge: String) -> Color {
+        if badge.hasPrefix("Transcode") { return Color(red: 0.98, green: 0.75, blue: 0.14) }
+        if badge == "Direct Stream" { return Color(red: 0.49, green: 0.83, blue: 0.99) }
+        return .white
+    }
+
     private var centerButtons: some View {
         HStack(spacing: 64) {
             if !model.isLive { backButton }
@@ -1073,6 +1107,7 @@ struct PlayerScreen: View {
                     .font(.system(size: 36))
                     .frame(width: 76, height: 76)
                     .background(Circle().fill(Color.white.opacity(0.15)))
+                    .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 1))
             }
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
             if !model.isLive { forwardButton }
@@ -1128,13 +1163,25 @@ struct PlayerScreen: View {
         }
     }
 
+    /// Icon beside the label in landscape; icon above it in portrait, so all four fit across the phone.
     private func barButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                Text(title).font(.footnote.weight(.semibold))
+            if model.portrait {
+                VStack(spacing: 5) {
+                    Image(systemName: icon).font(.system(size: 18))
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 56)
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: icon)
+                    Text(title).font(.footnote.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
     }
 

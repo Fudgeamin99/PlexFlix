@@ -47,6 +47,16 @@ final class AppState: ObservableObject {
     @Published var banner: String?
     /// Changes whenever watch state may have changed, so screens reload.
     @Published var refreshToken = UUID()
+    /// A newer PlexFlix build found when the app opened; Home shows a banner for it and More offers to install it.
+    @Published var update: Updates.Release?
+    /// The open tab (0 Home … 4 More), so the update banner can jump to More.
+    @Published var selectedTab = 0
+
+    /// "Alex Brown" → "AB", for the profile badge on Home and More.
+    var profileInitials: String {
+        let letters = profileName.split(separator: " ").prefix(2).compactMap { $0.first }.map { String($0).uppercased() }
+        return letters.isEmpty ? "?" : letters.joined()
+    }
 
     private(set) var accountToken: String?
     private var userToken: String?

@@ -289,7 +289,10 @@ class PlaybackController(context: Context, private val app: AppState) {
             statsJob = scope.launch {
                 var n = 0
                 while (isActive) {
-                    if (n % 3 == 0) api?.let { a -> serverInfo = runCatching { a.sessionInfo(session) }.getOrDefault(emptyMap()) }
+                    if (n % 3 == 0) {
+                        api?.let { a -> serverInfo = runCatching { a.sessionInfo(session) }.getOrDefault(emptyMap()) }
+                        syncBadge()
+                    }
                     refreshStats()
                     n++
                     delay(1000)
@@ -297,6 +300,19 @@ class PlaybackController(context: Context, private val app: AppState) {
             }
         }
         poke()
+    }
+
+    /**
+     * The server can transcode a stream that was asked to copy (or the other way round), so once it says what it is
+     * doing, the badge follows it. Before this, the badge could say Direct Play while Playback info said Transcode.
+     */
+    private fun syncBadge() {
+        if (isLocal || isLive) return
+        badge = when (serverInfo["ts.videoDecision"]) {
+            "transcode" -> if (quality.kbps != null) "Transcode · " + quality.label.substringBefore(" ") else "Transcode"
+            "copy" -> "Direct Stream"
+            else -> return
+        }
     }
 
     private fun refreshStats() {
@@ -507,6 +523,17 @@ class PlaybackController(context: Context, private val app: AppState) {
             }
         }
         playUrl(url, start)
+        // A few seconds in, ask the server what it actually decided so the badge is right without opening Playback info.
+        if (isTranscode) {
+            val started = session
+            scope.launch {
+                delay(4000)
+                if (started != session) return@launch
+                val a = api ?: return@launch
+                runCatching { a.sessionInfo(started) }.getOrNull()?.let { serverInfo = it }
+                syncBadge()
+            }
+        }
     }
 
     private fun playUrl(url: String, start: Long) {
@@ -982,8 +1009,9 @@ private fun StatsOverlay(ctl: PlaybackController, modifier: Modifier) {
                 .padding(start = 12.dp, top = 64.dp)
                 .width(panelWidth)
                 .heightIn(max = panelHeight)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color.Black.copy(alpha = 0.82f))
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xF00C0C0C))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -994,7 +1022,7 @@ private fun StatsOverlay(ctl: PlaybackController, modifier: Modifier) {
                         .background(Color(0xFF2ECC71).copy(alpha = if (ctl.statsPulse) 1f else 0.35f)),
                 )
                 Text("Playback info", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text("live", color = Color(0xFF999999), fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text("live · every second", color = Color(0xFFA3A3A3), fontSize = 11.sp, modifier = Modifier.weight(1f))
                 Icon(
                     Icons.Filled.Close, "Hide playback info", tint = Color.White,
                     modifier = Modifier
@@ -1010,7 +1038,7 @@ private fun StatsOverlay(ctl: PlaybackController, modifier: Modifier) {
             ) {
                 ctl.stats.forEach { (title, rows) ->
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(title.uppercase(), color = Brand, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        Text(title.uppercase(), color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.sp)
                         rows.forEach { (k, v) ->
                             Row {
                                 Text(k, color = Color(0xFFA6A6A6), fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(96.dp))
@@ -1111,11 +1139,12 @@ private fun Controls(
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 } else if (ctl.badge.isNotEmpty()) {
+                    val tone = badgeTone(ctl.badge)
                     Text(
-                        ctl.badge, color = Brand, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
+                        ctl.badge, color = tone, fontWeight = FontWeight.Bold, fontSize = 12.sp,
                         modifier = Modifier
-                            .border(1.dp, Brand, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .border(1.5.dp, tone, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
                 IconButton(onClick = { ctl.toggleStats() }) { Icon(Icons.Filled.Info, "Stats for nerds", tint = Color.White) }
@@ -1145,7 +1174,8 @@ private fun Controls(
                     modifier = Modifier
                         .focusRequester(playFocus)
                         .size(76.dp)
-                        .background(Color.White.copy(alpha = 0.15f), CircleShape),
+                        .background(Color.White.copy(alpha = 0.15f), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
                 ) {
                     Icon(
                         if (ctl.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -1182,12 +1212,13 @@ private fun Controls(
                     )
                     Text("-" + timeString(maxOf(ctl.duration - shown, 0L)), color = Color.White, fontSize = 12.sp)
                 }
-                // Bottom bar
+                // Bottom bar: icon beside the label in landscape, icon above it in portrait so all four fit.
+                val stacked = ctl.portrait
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    if (ctl.episodes.isNotEmpty()) BarButton("Episodes", Icons.Filled.VideoLibrary) { ctl.open(Panel.Episodes) }
-                    BarButton("Audio & Subtitles", Icons.Filled.Subtitles) { ctl.open(Panel.AudioSubs) }
-                    BarButton("Quality", Icons.Filled.HighQuality) { ctl.open(Panel.Quality) }
-                    if (ctl.nextEpisode != null) BarButton("Next Episode", Icons.Filled.SkipNext) { ctl.playNext() }
+                    if (ctl.episodes.isNotEmpty()) BarButton("Episodes", Icons.Filled.VideoLibrary, stacked) { ctl.open(Panel.Episodes) }
+                    BarButton("Audio & Subtitles", Icons.Filled.Subtitles, stacked) { ctl.open(Panel.AudioSubs) }
+                    BarButton("Quality", Icons.Filled.HighQuality, stacked) { ctl.open(Panel.Quality) }
+                    if (ctl.nextEpisode != null) BarButton("Next Episode", Icons.Filled.SkipNext, stacked) { ctl.playNext() }
                 }
             }
         }
@@ -1195,20 +1226,47 @@ private fun Controls(
 }
 
 @Composable
-private fun BarButton(title: String, icon: ImageVector, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .tvFocus()
-            .clickable(onClick = onClick)
-            .heightIn(min = 44.dp)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(icon, null, tint = Color.White)
-        Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+private fun BarButton(title: String, icon: ImageVector, stacked: Boolean = false, onClick: () -> Unit) {
+    if (stacked) {
+        Column(
+            Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .tvFocus()
+                .clickable(onClick = onClick)
+                .widthIn(min = 64.dp, max = 96.dp)
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
+            Text(
+                title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, lineHeight = 15.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
+    } else {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .tvFocus()
+                .clickable(onClick = onClick)
+                .heightIn(min = 44.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(icon, null, tint = Color.White)
+            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        }
     }
+}
+
+/** Direct Play white, Direct Stream blue, Transcode amber: what the server is doing, at a glance. */
+private fun badgeTone(badge: String): Color = when {
+    badge.startsWith("Transcode") -> Color(0xFFFBBF24)
+    badge == "Direct Stream" -> Color(0xFF7DD3FC)
+    else -> Color.White
 }
 
 /** Skip Intro / Next Episode stay visible even when the controls are hidden. */
@@ -1226,7 +1284,7 @@ private fun ActionPills(ctl: PlaybackController, modifier: Modifier) {
         modifier = modifier
             .safeDrawingPadding()
             .padding(end = 28.dp, bottom = bottom)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(Color.White)
             .clickable(onClick = action)
             .padding(horizontal = 18.dp, vertical = 12.dp),

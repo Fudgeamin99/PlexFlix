@@ -1,0 +1,787 @@
+import UIKit
+import AVKit
+import AVFoundation
+import MediaPlayer
+
+/// The view the video is drawn in.
+final class VideoView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+struct Quality {
+    let label: String
+    let kbps: Int?
+    let resolution: String?
+
+    static let all = [
+        Quality(label: "Original", kbps: nil, resolution: nil),
+        Quality(label: "1080p · 12 Mbps", kbps: 12000, resolution: "1920x1080"),
+        Quality(label: "720p · 4 Mbps", kbps: 4000, resolution: "1280x720"),
+        Quality(label: "480p · 1.5 Mbps", kbps: 1500, resolution: "854x480"),
+    ]
+
+    var short: String { label.components(separatedBy: " ").first ?? label }
+}
+
+func timeString(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+    let s = Int(seconds)
+    return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+}
+
+final class PlayerViewController: UIViewController, AVPictureInPictureControllerDelegate {
+    /// The player on screen or in the mini player.
+    private(set) static var current: PlayerViewController?
+
+    // What is playing
+    private let request: PlayRequest
+    private let api = App.shared.api
+    private var item: PlexItem?
+    private var localFile: URL?
+    private var channel: LiveChannel?
+    private var episodes: [PlexItem] = []
+    private var quality = Quality.all[0]
+    private var session = UUID().uuidString
+    private var isTranscode = false
+    private var forceTranscode = false
+    private var forceVideo = false
+    private var livePath: String?
+    private var liveDirectKey: String?
+    private var intro: (start: Double, end: Double)?
+    private var credits: Double?
+    private var duration: Double = 0
+    private var position: Double = 0
+    private var loadID = 0
+    private var lastReport = Date.distantPast
+    private var serverInfo: [String: String] = [:]
+    private var scrubbing = false
+    private var closed = false
+
+    // Player
+    private let player = AVPlayer()
+    private let video = VideoView()
+    private var pip: AVPictureInPictureController?
+    private var timeObserver: Any?
+    private var statusObservation: NSKeyValueObservation?
+    private var stateObservation: NSKeyValueObservation?
+    private let itemObservers = Observers()
+    private var hideTimer: Timer?
+    private var statsTimer: Timer?
+    private var hudTimer: Timer?
+    private let startBrightness = UIScreen.main.brightness
+
+    // Controls
+    private let controls = UIView()
+    private let titleLabel = makeLabel(nil, 17, .bold)
+    private let subtitleLabel = makeLabel(nil, 13, .regular, UIColor(white: 0.8, alpha: 1))
+    private let badge = makeLabel(nil, 12, .semibold, UIColor(white: 0.8, alpha: 1))
+    private let playButton = iconButton(Icon.bigPause, label: "Pause")
+    private let slider = ScrubSlider(frame: .zero)
+    private let nowLabel = makeLabel("0:00", 13)
+    private let endLabel = makeLabel("0:00", 13)
+    private let tracksButton = makeButton("Audio & Subtitles", background: .clear)
+    private let qualityButton = makeButton("Quality", background: .clear)
+    private let listButton = makeButton("Episodes", background: .clear)
+    private let nextButton = makeButton("Next episode", background: .clear)
+    private let skipButton = makeButton("Skip intro", background: UIColor(white: 0.15, alpha: 0.9))
+    private let spinner = UIActivityIndicatorView(style: .whiteLarge)
+    private let errorView = StatusView()
+    private let hud = makeLabel(nil, 16, .semibold)
+    private let stats = makeLabel(nil, 11, .regular, .white, lines: 0)
+    private let volumeView = MPVolumeView(frame: CGRect(x: -500, y: -500, width: 100, height: 40))
+    private var timeRow = UIStackView()
+
+    private var isLive: Bool { channel != nil }
+
+    init(request: PlayRequest) {
+        self.request = request
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var prefersStatusBarHidden: Bool { true }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
+    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
+
+    // MARK: Screen
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        Self.current = self
+        view.backgroundColor = .black
+        video.playerLayer.player = player
+        video.playerLayer.videoGravity = .resizeAspect
+        view.fill(with: video)
+        view.addSubview(volumeView)
+        buildControls()
+
+        if AVPictureInPictureController.isPictureInPictureSupported() {
+            pip = AVPictureInPictureController(playerLayer: video.playerLayer)
+            pip?.delegate = self
+        }
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
+            self?.tick(t.seconds)
+        }
+        stateObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.stateChanged() }
+        }
+        start()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        poke()
+    }
+
+    private func buildControls() {
+        let tap = TapGesture { [weak self] _ in self?.toggleControls() }
+        let double = TapGesture(taps: 2) { [weak self] g in
+            guard let self = self, !self.isLive else { return }
+            self.seek(by: g.location(in: self.view).x < self.view.bounds.midX ? -10 : 10)
+        }
+        tap.require(toFail: double)
+        let drag = PanGesture { [weak self] g in self?.dragged(g) }
+        [tap, double, drag].forEach { video.addGestureRecognizer($0) }
+        // While the controls show they cover the video, so they get the same tap and drag.
+        let controls = self.controls
+        controls.backgroundColor = UIColor(white: 0, alpha: 0.45)
+        controls.isUserInteractionEnabled = true
+        controls.addGestureRecognizer(TapGesture { [weak self] _ in self?.toggleControls() })
+        controls.addGestureRecognizer(PanGesture { [weak self] g in self?.dragged(g) })
+        view.fill(with: controls)
+
+        let close = iconButton(Icon.close, label: "Close player") { [weak self] in self?.close() }
+        let rotate = iconButton(Icon.rotate, label: "Rotate") { [weak self] in self?.rotate() }
+        let info = iconButton(Icon.info, label: "Playback info") { [weak self] in self?.toggleStats() }
+        let mini = iconButton(Icon.miniPlayer, label: "Mini player") { [weak self] in self?.pip?.startPictureInPicture() }
+        mini.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
+        let airPlay = AVRoutePickerView(frame: .zero)
+        airPlay.tintColor = .white
+        airPlay.activeTintColor = .brand
+        airPlay.size(44, 44)
+        badge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let top = stack(.horizontal, 4, [close, stack(.vertical, 1, [titleLabel, subtitleLabel, badge]), info, rotate, mini, airPlay], align: .center)
+
+        let back = makeButton("−10", background: .clear) { [weak self] in self?.seek(by: -10) }
+        let forward = makeButton("+10", background: .clear) { [weak self] in self?.seek(by: 10) }
+        back.accessibilityLabel = "Back 10 seconds"
+        forward.accessibilityLabel = "Forward 10 seconds"
+        for b in [back, forward] {
+            b.titleLabel?.font = .systemFont(ofSize: 22, weight: .bold)
+            b.size(76, 60)
+        }
+        back.isHidden = request.live != nil
+        forward.isHidden = request.live != nil
+        playButton.onTap = { [weak self] in self?.togglePlay() }
+        let middle = stack(.horizontal, 28, [back, playButton, forward], align: .center)
+
+        for l in [nowLabel, endLabel] { l.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular) }
+        slider.minimumTrackTintColor = .brand
+        slider.accessibilityLabel = "Position"
+        slider.onScrub = { [weak self] value, dragging in
+            guard let self = self else { return }
+            self.scrubbing = dragging
+            self.position = Double(value)
+            self.nowLabel.text = timeString(self.position)
+            if !dragging {
+                self.player.seek(to: CMTime(seconds: self.position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            self.poke()
+        }
+        timeRow = stack(.horizontal, 10, [nowLabel, slider, endLabel], align: .center)
+        tracksButton.onTap = { [weak self] in self?.showTracks() }
+        qualityButton.onTap = { [weak self] in self?.showQuality() }
+        listButton.onTap = { [weak self] in self?.showList() }
+        nextButton.onTap = { [weak self] in self?.playNext() }
+        let buttons = stack(.horizontal, 4, [tracksButton, qualityButton, listButton, nextButton], distribute: .fillProportionally)
+        for b in [tracksButton, qualityButton, listButton, nextButton] {
+            b.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+            b.contentEdgeInsets = UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+            b.size(nil, 44)
+        }
+        let bottom = stack(.vertical, 4, [timeRow, buttons])
+
+        for v in [top, middle, bottom] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            controls.addSubview(v)
+        }
+        let g = controls.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            top.topAnchor.constraint(equalTo: g.topAnchor, constant: 8),
+            top.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 8),
+            top.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -8),
+            middle.centerXAnchor.constraint(equalTo: controls.centerXAnchor),
+            middle.centerYAnchor.constraint(equalTo: controls.centerYAnchor),
+            bottom.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 16),
+            bottom.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16),
+            bottom.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -8),
+        ])
+
+        spinner.isUserInteractionEnabled = false
+        view.center(spinner)
+
+        skipButton.size(nil, 44)
+        skipButton.isHidden = true
+        view.addSubview(skipButton)
+        hud.isHidden = true
+        hud.textAlignment = .center
+        hud.backgroundColor = UIColor(white: 0, alpha: 0.7)
+        hud.layer.cornerRadius = 8
+        hud.clipsToBounds = true
+        hud.size(170, 40)
+        view.addSubview(hud)
+        stats.isHidden = true
+        stats.backgroundColor = UIColor(white: 0, alpha: 0.7)
+        stats.isUserInteractionEnabled = false
+        stats.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stats)
+        let vg = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            skipButton.trailingAnchor.constraint(equalTo: vg.trailingAnchor, constant: -20),
+            skipButton.bottomAnchor.constraint(equalTo: vg.bottomAnchor, constant: -104),
+            hud.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            hud.topAnchor.constraint(equalTo: vg.topAnchor, constant: 64),
+            stats.leadingAnchor.constraint(equalTo: vg.leadingAnchor, constant: 16),
+            stats.topAnchor.constraint(equalTo: vg.topAnchor, constant: 72),
+        ])
+    }
+
+    // MARK: Loading
+
+    private func start() {
+        if let ch = request.live {
+            tune(ch)
+        } else if let it = request.item {
+            localFile = request.localFile
+            load(it, resumeAt: request.fromStart ? 0 : nil)
+        }
+    }
+
+    private func load(_ base: PlexItem, resumeAt: Double?) {
+        endSession()
+        loadID += 1
+        let id = loadID
+        clearError()
+        spinner.startAnimating()
+        intro = nil
+        credits = nil
+        skipButton.isHidden = true
+        item = base
+        duration = Double(base.duration ?? 0) / 1000
+        updateText()
+
+        guard localFile == nil, let api = api else { return begin(base, resumeAt: resumeAt) }
+        api.metadata(base.ratingKey, markers: true) { [weak self] result in
+            guard let self = self, id == self.loadID, !self.closed else { return }
+            self.begin(result.value ?? base, resumeAt: resumeAt)
+        }
+    }
+
+    private func begin(_ full: PlexItem, resumeAt: Double?) {
+        item = full
+        duration = Double(full.duration ?? 0) / 1000
+        for m in full.Marker ?? [] {
+            guard let s = m.startTimeOffset else { continue }
+            if m.type == "intro", let e = m.endTimeOffset { intro = (Double(s) / 1000, Double(e) / 1000) }
+            if m.type == "credits", credits == nil { credits = Double(s) / 1000 }
+        }
+        if full.type == "episode", let show = full.grandparentRatingKey, episodes.first?.grandparentRatingKey != show {
+            api?.allLeaves(show) { [weak self] result in
+                self?.episodes = result.value ?? []
+                self?.updateText()
+            }
+        }
+        var at = resumeAt ?? Double(full.viewOffset ?? 0) / 1000
+        if duration > 0 && at > duration * 0.95 { at = 0 }
+        startStream(at: at)
+    }
+
+    private func startStream(at: Double) {
+        guard let item = item else { return }
+        clearError()
+        session = UUID().uuidString
+        serverInfo = [:]
+        if let local = localFile {
+            isTranscode = false
+            badge.text = "Downloaded"
+            play(local, at: at)
+        } else if let api = api, let s = api.streamURL(for: item, session: session, forceTranscode: forceTranscode, forceVideo: forceVideo,
+                                                       maxKbps: quality.kbps, resolution: quality.resolution) {
+            isTranscode = s.transcode
+            badge.text = !s.transcode ? "Direct Play" : (quality.kbps == nil ? "Streaming" : "Transcode · \(quality.short)")
+            play(s.url, at: at)
+            if s.transcode {
+                // A few seconds in, ask the server what it actually decided.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.askServer() }
+            }
+        } else {
+            show(error: "This item can't be played.")
+        }
+        updateText()
+    }
+
+    private func askServer() {
+        guard let api = api, !closed else { return }
+        let s = session
+        api.sessionInfo(session: s) { [weak self] info in
+            guard let self = self, self.session == s else { return }
+            self.serverInfo = info
+            guard self.isTranscode, !self.isLive, let v = info["ts.videoDecision"] else { return }
+            self.badge.text = v == "copy" ? "Direct Stream" : (self.quality.kbps == nil ? "Transcode" : "Transcode · \(self.quality.short)")
+        }
+    }
+
+    private func play(_ url: URL, at: Double) {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let it = AVPlayerItem(url: url)
+        statusObservation = it.observe(\.status, options: [.new]) { [weak self] it, _ in
+            DispatchQueue.main.async { self?.statusChanged(it, at: at) }
+        }
+        itemObservers.removeAll()
+        itemObservers.on(.AVPlayerItemDidPlayToEndTime, object: it) { [weak self] in self?.reachedEnd() }
+        position = at
+        spinner.startAnimating()
+        player.replaceCurrentItem(with: it)
+    }
+
+    private func statusChanged(_ it: AVPlayerItem, at: Double) {
+        guard it === player.currentItem, !closed else { return }
+        switch it.status {
+        case .failed:
+            if isLive, let key = liveDirectKey, let u = api?.url(key, [], token: true) {
+                liveDirectKey = nil
+                return play(u, at: 0)
+            }
+            // This device couldn't play it as it is: have the server convert everything, once.
+            if !isLive, localFile == nil, !forceVideo {
+                freeTranscoder()
+                forceTranscode = true
+                forceVideo = true
+                return startStream(at: at)
+            }
+            show(error: it.error?.localizedDescription ?? "Playback failed.")
+        case .readyToPlay:
+            let d = it.duration.seconds
+            if d.isFinite, d > 0 { duration = d }
+            if at > 3 {
+                player.seek(to: CMTime(seconds: at, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    DispatchQueue.main.async { if self?.closed == false { self?.player.play() } }
+                }
+            } else {
+                player.play()
+            }
+            updateText()
+            poke()
+        default:
+            break
+        }
+    }
+
+    // MARK: Live TV
+
+    private func tune(_ ch: LiveChannel) {
+        loadID += 1
+        let id = loadID
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        channel = ch
+        clearError()
+        spinner.startAnimating()
+        badge.text = "LIVE"
+        updateText()
+        guard let api = api else { return show(error: "Not connected to a server.") }
+
+        // Free the tuner before asking for another channel, or a one-tuner server says it is busy.
+        releaseTuner { [weak self] in
+            guard let self = self, id == self.loadID, !self.closed else { return }
+            let s = UUID().uuidString
+            self.session = s
+            api.tune(ch, session: s) { [weak self] result in
+                switch result {
+                case .success(let t):
+                    guard let self = self, id == self.loadID, !self.closed else {
+                        return api.endLive(sessionPath: t.sessionPath, session: s)   // closed while tuning
+                    }
+                    self.livePath = t.sessionPath
+                    self.liveDirectKey = t.partKey
+                    guard let u = api.liveStreamURL(sessionPath: t.sessionPath, session: s) else {
+                        return self.show(error: "Plex couldn't tune that channel.")
+                    }
+                    self.isTranscode = true
+                    self.play(u, at: 0)
+                case .failure(let e):
+                    guard let self = self, id == self.loadID else { return }
+                    self.show(error: e.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func releaseTuner(done: @escaping () -> Void = {}) {
+        guard let path = livePath, let api = api else { return done() }
+        livePath = nil
+        api.endLive(sessionPath: path, session: session, done: done)
+    }
+
+    // MARK: Text and state
+
+    private func updateText() {
+        if let ch = channel {
+            titleLabel.text = (ch.number.isEmpty ? "" : ch.number + "  ") + ch.title
+            subtitleLabel.text = ch.now.map { "\($0.title) · \($0.timeRange)" }
+        } else if let it = item {
+            titleLabel.text = it.displayTitle
+            subtitleLabel.text = it.type == "episode" ? "\(it.episodeLabel) · \(it.title)" : it.year.map { String($0) }
+        }
+        timeRow.isHidden = isLive
+        tracksButton.isHidden = isLive || localFile != nil || streams(2).count + streams(3).count == 0
+        qualityButton.isHidden = isLive || localFile != nil
+        qualityButton.setTitle("Quality: \(quality.short)", for: .normal)
+        listButton.setTitle(isLive ? "Channels" : "Episodes", for: .normal)
+        listButton.isHidden = isLive ? request.channels.count < 2 : episodes.isEmpty
+        nextButton.isHidden = nextEpisode == nil
+        slider.maximumValue = Float(max(duration, 1))
+        endLabel.text = timeString(duration)
+    }
+
+    private var nextEpisode: PlexItem? {
+        guard !isLive, let i = episodes.firstIndex(where: { $0.ratingKey == item?.ratingKey }), i + 1 < episodes.count else { return nil }
+        return episodes[i + 1]
+    }
+
+    private func streams(_ type: Int) -> [PlexStream] {
+        item?.Media?.first?.Part?.first?.Stream?.filter { $0.streamType == type } ?? []
+    }
+
+    private func stateChanged() {
+        let playing = player.timeControlStatus != .paused
+        playButton.setImage(playing ? Icon.bigPause : Icon.bigPlay, for: .normal)
+        playButton.accessibilityLabel = playing ? "Pause" : "Play"
+        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+            spinner.startAnimating()
+        } else if player.currentItem?.status == .readyToPlay {
+            spinner.stopAnimating()
+        }
+        playButton.alpha = spinner.isAnimating ? 0 : 1
+    }
+
+    private func tick(_ secs: Double) {
+        guard secs.isFinite, secs >= 0, player.currentItem?.status == .readyToPlay else { return }
+        let state = player.timeControlStatus == .paused ? "paused" : "playing"
+        let due = Date().timeIntervalSince(lastReport) > 10
+        if isLive {
+            if due, let path = livePath {
+                lastReport = Date()
+                api?.liveTimeline(sessionPath: path, session: session, state: state, timeMs: Int(secs * 1000))
+            }
+            return
+        }
+        if !scrubbing {
+            position = secs
+            slider.value = Float(secs)
+            nowLabel.text = timeString(secs)
+        }
+        let nearEnd = credits.map { secs >= $0 } ?? (duration > 60 && secs > duration - 30)
+        if let i = intro, secs >= i.start, secs < i.end - 1 {
+            showSkip("Skip intro") { [weak self] in self?.jump(to: i.end) }
+        } else if nearEnd, nextEpisode != nil {
+            showSkip("Next episode") { [weak self] in self?.playNext() }
+        } else {
+            skipButton.isHidden = true
+        }
+        if due {
+            lastReport = Date()
+            report(state)
+        }
+    }
+
+    private func showSkip(_ title: String, _ action: @escaping () -> Void) {
+        guard skipButton.isHidden || skipButton.title(for: .normal) != title else { return }
+        skipButton.setTitle(title, for: .normal)
+        skipButton.onTap = action
+        skipButton.isHidden = false
+    }
+
+    private func reachedEnd() {
+        if nextEpisode != nil { playNext() } else { close() }
+    }
+
+    private func show(error: String) {
+        spinner.stopAnimating()
+        if errorView.superview == nil {
+            view.center(errorView)
+            errorView.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.8).isActive = true
+            errorView.heightAnchor.constraint(equalToConstant: 170).isActive = true
+        }
+        playButton.isHidden = true
+        errorView.message(error) { [weak self] in
+            guard let self = self else { return }
+            if let ch = self.channel { self.tune(ch) } else { self.startStream(at: self.position) }
+        }
+        setControls(visible: true)
+    }
+
+    private func clearError() {
+        errorView.clear()
+        playButton.isHidden = false
+    }
+
+    // MARK: Controls
+
+    private func toggleControls() {
+        if controls.alpha > 0 { setControls(visible: false) } else { poke() }
+    }
+
+    private func setControls(visible: Bool) {
+        hideTimer?.invalidate()
+        UIView.animate(withDuration: 0.2) { self.controls.alpha = visible ? 1 : 0 }
+    }
+
+    /// Shows the controls and hides them again after 4 seconds of playing.
+    private func poke() {
+        setControls(visible: true)
+        hideTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
+            guard let self = self, self.player.timeControlStatus == .playing, !self.scrubbing, self.presentedViewController == nil else { return }
+            self.setControls(visible: false)
+        }
+    }
+
+    private func togglePlay() {
+        if player.timeControlStatus == .paused { player.play() } else { player.pause() }
+        report(player.timeControlStatus == .paused ? "paused" : "playing")
+        poke()
+    }
+
+    private func jump(to t: Double) {
+        position = min(max(t, 0), duration > 0 ? duration : .greatestFiniteMagnitude)
+        player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+    }
+
+    private func seek(by delta: Double) {
+        guard player.currentItem?.status == .readyToPlay else { return }
+        jump(to: position + delta)
+        flash(delta < 0 ? "−10 seconds" : "+10 seconds")
+        poke()
+    }
+
+    /// Dragging up or down changes brightness on the left half of the screen and volume on the right half.
+    private func dragged(_ g: UIPanGestureRecognizer) {
+        let move = g.translation(in: view)
+        guard g.state == .changed, abs(move.y) > abs(move.x) else { return }
+        g.setTranslation(.zero, in: view)
+        let step = -move.y / max(view.bounds.height * 0.7, 1)
+        if g.location(in: view).x < view.bounds.midX {
+            UIScreen.main.brightness = min(max(UIScreen.main.brightness + step, 0), 1)
+            flash("Brightness \(Int(UIScreen.main.brightness * 100))%")
+        } else if let s = volumeView.subviews.compactMap({ $0 as? UISlider }).first {
+            s.value = min(max(s.value + Float(step), 0), 1)
+            s.sendActions(for: .touchUpInside)
+            flash("Volume \(Int(s.value * 100))%")
+        }
+    }
+
+    private func flash(_ text: String) {
+        hud.text = text
+        hud.isHidden = false
+        hudTimer?.invalidate()
+        hudTimer = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: false) { [weak self] _ in self?.hud.isHidden = true }
+    }
+
+    private func rotate() {
+        let next: UIInterfaceOrientation = view.bounds.width > view.bounds.height ? .portrait : .landscapeRight
+        UIDevice.current.setValue(next.rawValue, forKey: "orientation")
+        UIViewController.attemptRotationToDeviceOrientation()
+        poke()
+    }
+
+    // MARK: Menus
+
+    private func showQuality() {
+        menu("Quality", from: qualityButton, Quality.all.map { q in
+            Choice(title: q.label, checked: q.label == quality.label) { [weak self] in
+                guard let self = self else { return }
+                self.quality = q
+                self.restart()
+            }
+        })
+    }
+
+    private func showTracks() {
+        let audio = streams(2), subs = streams(3)
+        let currentAudio = audio.first { $0.selected == true }?.id ?? audio.first?.id
+        let currentSub = subs.first { $0.selected == true }?.id
+        var c = audio.map { s in
+            Choice(title: "Audio: \(s.label)", checked: s.id == currentAudio) { [weak self] in self?.setTracks(audio: s.id, subtitle: nil) }
+        }
+        if !subs.isEmpty {
+            c.append(Choice(title: "Subtitles: Off", checked: currentSub == nil) { [weak self] in self?.setTracks(audio: nil, subtitle: 0) })
+        }
+        c += subs.map { s in
+            Choice(title: "Subtitles: \(s.label)", checked: s.id == currentSub) { [weak self] in self?.setTracks(audio: nil, subtitle: s.id) }
+        }
+        menu("Audio & Subtitles", from: tracksButton, c)
+    }
+
+    private func setTracks(audio: Int?, subtitle: Int?) {
+        guard let api = api, let it = item, let part = it.Media?.first?.Part?.first?.id else { return }
+        let id = loadID
+        api.setStreams(partID: part, audio: audio, subtitle: subtitle) { [weak self] result in
+            guard let self = self, id == self.loadID, !self.closed else { return }
+            if case .failure(let e) = result { return self.alert(e.localizedDescription) }
+            api.metadata(it.ratingKey, markers: true) { [weak self] result in
+                guard let self = self, id == self.loadID, !self.closed else { return }
+                if let fresh = result.value { self.item = fresh }
+                if audio != nil { self.forceTranscode = true }   // the server has to pick the other audio track
+                self.restart()
+            }
+        }
+    }
+
+    /// Starts the same item again at the current position, with the new settings.
+    private func restart() {
+        let at = position
+        endSession()
+        startStream(at: at)
+    }
+
+    private func showList() {
+        if isLive {
+            menu("Channels", from: listButton, request.channels.map { ch in
+                Choice(title: (ch.number.isEmpty ? "" : ch.number + "  ") + ch.title, checked: ch.id == channel?.id) { [weak self] in self?.tune(ch) }
+            })
+        } else {
+            let season = item?.parentIndex
+            menu("Episodes", from: listButton, episodes.filter { $0.parentIndex == season }.map { ep in
+                Choice(title: "\(ep.index ?? 0). \(ep.title)", checked: ep.ratingKey == item?.ratingKey) { [weak self] in self?.playEpisode(ep) }
+            })
+        }
+    }
+
+    private func playEpisode(_ ep: PlexItem) {
+        endSession()
+        localFile = DownloadManager.shared.localURL(for: ep.ratingKey)
+        forceTranscode = false
+        forceVideo = false
+        load(ep, resumeAt: nil)
+    }
+
+    private func playNext() {
+        if let next = nextEpisode { playEpisode(next) }
+    }
+
+    // MARK: Playback info
+
+    private func toggleStats() {
+        stats.isHidden.toggle()
+        statsTimer?.invalidate()
+        guard !stats.isHidden else { return }
+        askServer()
+        showStats()
+        var n = 0
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            n += 1
+            if n % 3 == 0 { self?.askServer() }
+            self?.showStats()
+        }
+    }
+
+    private func showStats() {
+        var out: [String] = []
+        func add(_ k: String, _ v: String?) { if let v = v, !v.isEmpty { out.append("  \(k): \(v)  ") } }
+        let s = serverInfo
+        add("Playing", badge.text)
+        if let m = item?.Media?.first {
+            let size = m.width.flatMap { w in m.height.map { "\(w)×\($0)" } }
+            add("Original", [m.videoCodec?.uppercased(), size, m.audioCodec?.uppercased(),
+                             m.bitrate.map { String(format: "%.1f Mbps", Double($0) / 1000) }].compactMap { $0 }.joined(separator: " · "))
+        }
+        add("Server sends", [s["ts.videoCodec"]?.uppercased(), s["ts.audioCodec"]?.uppercased()].compactMap { $0 }.joined(separator: " · "))
+        if let sp = s["ts.speed"].flatMap({ Double($0) }) { add("Transcode speed", String(format: "%.1f×", sp)) }
+        if let p = player.currentItem {
+            let size = p.presentationSize
+            if size.width > 0 { add("On screen", "\(Int(size.width))×\(Int(size.height))") }
+            let now = player.currentTime()
+            if let r = p.loadedTimeRanges.map({ $0.timeRangeValue }).first(where: { $0.containsTime(now) }) {
+                add("Buffered ahead", String(format: "%.0f s", max(r.end.seconds - now.seconds, 0)))
+            }
+            if let e = p.accessLog()?.events.last {
+                if e.observedBitrate > 0 { add("Download speed", String(format: "%.1f Mbps", e.observedBitrate / 1_000_000)) }
+                add("Dropped frames", "\(max(e.numberOfDroppedVideoFrames, 0))")
+                add("Stalls", "\(max(e.numberOfStalls, 0))")
+            }
+        }
+        add("Server", api.map { "\($0.conn.name) (\($0.conn.baseURL.host ?? ""))" })
+        stats.text = out.joined(separator: "\n")
+    }
+
+    // MARK: Reporting and closing
+
+    private func report(_ state: String) {
+        guard let api = api, let it = item, !isLive, player.currentItem?.status == .readyToPlay else { return }
+        let secs = player.currentTime().seconds
+        guard secs.isFinite, secs > 0 else { return }
+        api.timeline(ratingKey: it.ratingKey, state: state, timeMs: Int(secs * 1000), durationMs: Int(duration * 1000))
+    }
+
+    private func freeTranscoder() {
+        if isTranscode, !isLive { api?.stopTranscode(session: session) }
+        isTranscode = false
+    }
+
+    /// Reports where the current item stopped and frees the server's transcoder.
+    private func endSession() {
+        guard let it = item, player.currentItem != nil else { return }
+        report("stopped")
+        let secs = player.currentTime().seconds
+        if duration > 0, secs.isFinite, secs / duration > 0.9 { api?.setWatched(it.ratingKey, true) }
+        freeTranscoder()
+        player.pause()
+        statusObservation = nil
+        itemObservers.removeAll()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    func close() {
+        guard !closed else { return }
+        if isLive { player.pause() } else { endSession() }
+        closed = true
+        releaseTuner()
+        if let o = timeObserver { player.removeTimeObserver(o) }
+        timeObserver = nil
+        stateObservation = nil
+        statusObservation = nil
+        itemObservers.removeAll()
+        [hideTimer, statsTimer, hudTimer].forEach { $0?.invalidate() }
+        player.replaceCurrentItem(with: nil)
+        UIScreen.main.brightness = startBrightness
+        if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if Self.current === self { Self.current = nil }
+        presentingViewController?.dismiss(animated: true)
+        App.shared.playbackEnded()
+    }
+
+    // MARK: Mini player (iPad)
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        presentingViewController?.dismiss(animated: true)   // `current` keeps this player alive
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        guard !closed, presentingViewController == nil,
+              let root = UIApplication.shared.delegate?.window??.rootViewController, root.presentedViewController == nil else {
+            return completionHandler(false)
+        }
+        root.present(self, animated: true) { completionHandler(true) }
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        // Closed with its own X rather than reopened: end playback.
+        if presentingViewController == nil { close() }
+    }
+}

@@ -8,6 +8,7 @@ on:
     paths:
       - "android/**"
       - "ios/**"
+      - "ios12/**"
       - ".github/workflows/**"
   workflow_dispatch:
 
@@ -75,3 +76,42 @@ jobs:
           [ -n "$errors" ] || errors="$(tail -40 build.log)"
           msg=$(printf '%s\n' "$errors" | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
           echo "::error title=iPhone build failed::${msg}"
+
+  ios12:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (unsigned, not published)
+        working-directory: ios12
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project PlexFlix12.xcodeproj \
+            -target PlexFlix12 \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            UPDATE_REPO="${{ github.repository }}" \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Release-iphoneos/PlexFlix12.app
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/PlexFlix12.app Payload/
+          zip -qry PlexFlix-iOS12.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlexFlix-iOS12
+          path: ios12/PlexFlix-iOS12.ipa
+
+      - name: Show compile errors
+        if: failure()
+        working-directory: ios12
+        run: |
+          errors=$(grep -E "error:" build.log | sort -u | head -60 || true)
+          [ -n "$errors" ] || errors="$(tail -40 build.log)"
+          printf '%s\n' "$errors"
+          msg=$(printf '%s\n' "$errors" | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
+          echo "::error title=iOS 12 build failed::${msg}"

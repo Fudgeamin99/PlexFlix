@@ -40,6 +40,35 @@ struct LiveChannel: Hashable {
     }
 }
 
+/// Starred channels, kept per server on this device.
+enum Favourites {
+    private static func key(_ server: String) -> String { "favouriteChannels." + server }
+
+    static func ids(_ server: String?) -> Set<String> {
+        guard let server = server else { return [] }
+        return Set(UserDefaults.standard.stringArray(forKey: key(server)) ?? [])
+    }
+
+    static func toggle(_ id: String, _ server: String?) {
+        guard let server = server else { return }
+        var all = ids(server)
+        if all.remove(id) == nil { all.insert(id) }
+        UserDefaults.standard.set(all.sorted(), forKey: key(server))
+    }
+
+    /// The channel `step` places away. With two or more favourites on the list, only those are visited.
+    static func neighbour(of current: String?, in channels: [LiveChannel], favourites: Set<String>, step: Int) -> LiveChannel? {
+        guard channels.count > 1, let at = channels.firstIndex(where: { $0.id == current }) else { return nil }
+        let onlyFavourites = channels.filter { favourites.contains($0.id) }.count > 1
+        var i = at
+        for _ in channels {
+            i = (i + step + channels.count) % channels.count
+            if i != at, !onlyFavourites || favourites.contains(channels[i].id) { return channels[i] }
+        }
+        return nil
+    }
+}
+
 enum LiveError: LocalizedError {
     case notSetUp, busy
     var errorDescription: String? {

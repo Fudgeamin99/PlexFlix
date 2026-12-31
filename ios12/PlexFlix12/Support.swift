@@ -190,6 +190,12 @@ enum Icon {
         c.stroke()
         lines(s, [[(12, 11), (12, 16.5)], [(12, 7.5), (12, 7.6)]])
     }
+    static let star = draw(24) { lines($0, width: 1.8, [starPoints], closed: true) }
+    static let starFilled = draw(24) { fillShape($0, starPoints) }
+    private static let starPoints: [(CGFloat, CGFloat)] = (0..<10).map { i in
+        let r: CGFloat = i % 2 == 0 ? 9.5 : 4, a = CGFloat(i) * .pi / 5 - .pi / 2
+        return (12 + r * cos(a), 12.5 + r * sin(a))
+    }
     static let server = draw(24) { s in
         lines(s, [[(4, 4), (20, 4), (20, 10.5), (4, 10.5)], [(4, 13.5), (20, 13.5), (20, 20), (4, 20)]], closed: true)
         lines(s, [[(7.5, 7.2), (7.6, 7.2)], [(7.5, 16.8), (7.6, 16.8)]])

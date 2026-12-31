@@ -62,8 +62,14 @@ class GridViewController: UIViewController, UICollectionViewDataSource, UICollec
 
 final class LibraryViewController: GridViewController {
     private let section: PlexSection
+    private var query = LibraryQuery()
+    private var genres: [(key: String, title: String)] = []
     private var total = Int.max
     private var loading = false
+    private var loadID = 0
+    private let sortButton = makeButton(nil)
+    private let genreButton = makeButton(nil)
+    private let unwatchedButton = makeButton("Unwatched")
 
     init(section: PlexSection) {
         self.section = section
@@ -75,6 +81,73 @@ final class LibraryViewController: GridViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        let buttons = [sortButton, genreButton, unwatchedButton]
+        for b in buttons {
+            b.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+            b.size(nil, 36)
+        }
+        let bar = stack(.horizontal, 8, buttons, distribute: .fillProportionally)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        let back = UIView()
+        back.backgroundColor = .page
+        back.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(back)
+        back.addSubview(bar)
+        let g = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            back.topAnchor.constraint(equalTo: g.topAnchor),
+            back.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            back.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            back.heightAnchor.constraint(equalToConstant: 52),
+            bar.centerYAnchor.constraint(equalTo: back.centerYAnchor),
+            bar.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 16),
+            bar.trailingAnchor.constraint(lessThanOrEqualTo: g.trailingAnchor, constant: -16),
+        ])
+        grid.contentInset = UIEdgeInsets(top: 52, left: 0, bottom: 0, right: 0)
+
+        sortButton.onTap = { [weak self] in
+            guard let self = self else { return }
+            self.menu("Sort by", from: self.sortButton, LibraryQuery.sorts.map { s in
+                Choice(title: s.label, checked: s.key == self.query.sort) { [weak self] in self?.change { $0.sort = s.key } }
+            })
+        }
+        genreButton.onTap = { [weak self] in
+            guard let self = self else { return }
+            let all = Choice(title: "All genres", checked: self.query.genre == nil) { [weak self] in self?.change { $0.genre = nil } }
+            self.menu("Genre", from: self.genreButton, [all] + self.genres.map { g in
+                Choice(title: g.title, checked: g.key == self.query.genre) { [weak self] in self?.change { $0.genre = g.key } }
+            })
+        }
+        unwatchedButton.onTap = { [weak self] in self?.change { $0.unwatched.toggle() } }
+        showButtons()
+        App.shared.api?.genres(section) { [weak self] result in
+            self?.genres = result.value ?? []
+            self?.showButtons()
+        }
+        more()
+    }
+
+    private func showButtons() {
+        sortButton.setTitle((LibraryQuery.sorts.first { $0.key == query.sort }?.label ?? "Sort") + " ▾", for: .normal)
+        genreButton.setTitle((genres.first { $0.key == query.genre }?.title ?? "Genre") + " ▾", for: .normal)
+        genreButton.isHidden = genres.isEmpty
+        for (b, on) in [(genreButton, query.genre != nil), (unwatchedButton, query.unwatched)] {
+            b.backgroundColor = on ? .white : .card
+            b.setTitleColor(on ? .black : .white, for: .normal)
+        }
+    }
+
+    private func change(_ edit: (inout LibraryQuery) -> Void) {
+        var q = query
+        edit(&q)
+        guard q != query else { return }
+        query = q
+        showButtons()
+        loadID += 1
+        loading = false
+        items = []
+        total = Int.max
+        grid.reloadData()
         more()
     }
 
@@ -83,15 +156,21 @@ final class LibraryViewController: GridViewController {
     private func more() {
         guard !loading, items.count < total, let api = App.shared.api else { return }
         loading = true
+        let id = loadID
         if items.isEmpty { status.loading() }
-        api.sectionItems(section.key, start: items.count, size: 60) { [weak self] result in
-            guard let self = self else { return }
+        api.sectionItems(section, query, start: items.count, size: 60) { [weak self] result in
+            guard let self = self, id == self.loadID else { return }
             self.loading = false
             switch result {
             case .success(let page):
                 self.items += page.items
                 self.total = page.items.isEmpty ? self.items.count : page.total
-                if self.items.isEmpty { self.status.message("This library is empty.") } else { self.status.clear() }
+                if self.items.isEmpty {
+                    let filtered = self.query.unwatched || self.query.genre != nil
+                    self.status.message(filtered ? "Nothing matches these filters." : "This library is empty.")
+                } else {
+                    self.status.clear()
+                }
                 self.grid.reloadData()
             case .failure(let e):
                 if self.items.isEmpty { self.status.message(e.localizedDescription) { [weak self] in self?.more() } }
@@ -175,6 +254,15 @@ final class MediaRowCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    /// Makes the button a favourite star.
+    func showStar(_ on: Bool, onTap: @escaping () -> Void) {
+        button.isHidden = false
+        button.setImage(on ? Icon.starFilled : Icon.star, for: .normal)
+        button.tintColor = on ? .brand : .dim
+        button.accessibilityLabel = on ? "Remove from favourites" : "Add to favourites"
+        button.onTap = onTap
+    }
+
     /// Sets the button to download, cancel or "downloaded" for this item.
     func showDownload(_ item: PlexItem, from vc: UIViewController) {
         let state = DownloadManager.shared.state(for: item)
@@ -238,11 +326,31 @@ class RowsViewController: UIViewController, UITableViewDataSource, UITableViewDe
 
 final class LiveTVViewController: RowsViewController {
     private var channels: [LiveChannel] = []
+    private var onlyFavourites = false
+    private let filter = makeButton("★ Favourites only")
+
+    private var shown: [LiveChannel] {
+        guard onlyFavourites else { return channels }
+        let f = Favourites.ids(App.shared.server?.machineID)
+        return channels.filter { f.contains($0.id) }
+    }
     private var loaded = Date.distantPast
     private var loadID = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        onlyFavourites = UserDefaults.standard.bool(forKey: "onlyFavourites")
+        filter.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        filter.frame = CGRect(x: 16, y: 8, width: 180, height: 36)
+        filter.onTap = { [weak self] in
+            guard let self = self else { return }
+            self.onlyFavourites.toggle()
+            UserDefaults.standard.set(self.onlyFavourites, forKey: "onlyFavourites")
+            self.show()
+        }
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 52))
+        header.addSubview(filter)
+        table.tableHeaderView = header
         table.refreshControl = RefreshControl { [weak self] in self?.load() }
         observers.on(.serverChanged) { [weak self] in
             self?.channels = []
@@ -254,7 +362,22 @@ final class LiveTVViewController: RowsViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if Date().timeIntervalSince(loaded) > 300 { load() }
+        if Date().timeIntervalSince(loaded) > 300 { load() } else { show() }
+    }
+
+    private func show() {
+        filter.backgroundColor = onlyFavourites ? .white : .card
+        filter.setTitleColor(onlyFavourites ? .black : .white, for: .normal)
+        table.reloadData()
+        guard !channels.isEmpty else { return }
+        // Shown as a row message so the filter button above stays reachable.
+        table.tableFooterView = UIView()
+        if shown.isEmpty {
+            let note = makeLabel("No favourites yet. Turn the filter off and tap the star beside a channel.", 15, .regular, .dim, lines: 0)
+            note.textAlignment = .center
+            note.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: 120)
+            table.tableFooterView = note
+        }
     }
 
     private func load() {
@@ -274,27 +397,31 @@ final class LiveTVViewController: RowsViewController {
                 self.channels = []
                 self.status.message(e.localizedDescription) { [weak self] in self?.load() }
             }
-            self.table.reloadData()
+            self.show()
         }
     }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { channels.count }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { shown.count }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let ch = channels[indexPath.row], c = row(indexPath)
+        let ch = shown[indexPath.row], c = row(indexPath)
         c.art.show(ch.thumb, 240, 136)
         c.line.fraction = ch.now?.progress(at: Date())
         c.title.text = (ch.number.isEmpty ? "" : ch.number + "  ") + ch.title
         c.subtitle.text = [ch.now?.title, ch.next.map { "Next: \($0.title)" }].compactMap { $0 }.joined(separator: "\n")
         if ch.now == nil && ch.next == nil { c.subtitle.text = "No guide information" }
         c.summary.isHidden = true
-        c.button.isHidden = true
+        let server = App.shared.server?.machineID
+        c.showStar(Favourites.ids(server).contains(ch.id)) { [weak self] in
+            Favourites.toggle(ch.id, server)
+            self?.show()
+        }
         return c
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         super.tableView(tableView, didSelectRowAt: indexPath)
-        App.shared.playLive(channels[indexPath.row], channels: channels, from: self)
+        App.shared.playLive(shown[indexPath.row], channels: channels, from: self)
     }
 }
 

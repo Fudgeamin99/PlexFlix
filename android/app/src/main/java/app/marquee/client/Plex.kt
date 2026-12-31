@@ -311,14 +311,44 @@ class PlexServer(val conn: ServerConn) {
         return video.filter { it.isContinue } + video.filterNot { it.isContinue }
     }
 
-    suspend fun sectionItems(key: String, start: Int, size: Int): Pair<List<Item>, Int> {
+    suspend fun sectionItems(section: Section, query: LibraryQuery, start: Int, size: Int): Pair<List<Item>, Int> {
+        val show = section.type == "show"
+        val filters = mutableListOf("sort" to query.sort)
+        if (query.unwatched || query.genre != null) filters.add("type" to if (show) "2" else "1")
+        if (query.unwatched) filters.add((if (show) "unwatchedLeaves" else "unwatched") to "1")
+        query.genre?.let { filters.add("genre" to it) }
         val c = mc(
-            "/library/sections/$key/all",
-            listOf("sort" to "titleSort", "X-Plex-Container-Start" to "$start", "X-Plex-Container-Size" to "$size"),
+            "/library/sections/${section.key}/all",
+            filters + listOf("X-Plex-Container-Start" to "$start", "X-Plex-Container-Size" to "$size"),
         )
         val items = c.arr("Metadata").mapNotNull { Item.from(it) }
         val total = c.int("totalSize") ?: if (items.size < size) start + items.size else Int.MAX_VALUE
         return items to total
+    }
+
+    suspend fun genres(section: Section): List<Genre> =
+        mc("/library/sections/${section.key}/genre", listOf("type" to if (section.type == "show") "2" else "1"))
+            .arr("Directory").mapNotNull { g -> Genre(g.str("key") ?: return@mapNotNull null, g.str("title") ?: return@mapNotNull null) }
+
+    /** Searches online for subtitles, through the server. */
+    suspend fun findSubtitles(ratingKey: String, language: String): List<SubtitleHit> =
+        mc(
+            "/library/metadata/$ratingKey/subtitles",
+            listOf("language" to language, "hearingImpaired" to "0", "forced" to "0"),
+        ).arr("Stream").mapNotNull { s ->
+            SubtitleHit(s.str("key") ?: return@mapNotNull null, s.str("title", "extendedDisplayTitle", "displayTitle") ?: "Subtitles")
+        }
+
+    /** The server fetches the subtitle in the background; it shows up among the item's tracks a little later. */
+    suspend fun addSubtitle(ratingKey: String, hit: SubtitleHit) {
+        mc("/library/metadata/$ratingKey/subtitles", listOf("key" to hit.key), "PUT")
+    }
+
+    /** A small picture of the video at this moment, if the server has made them. */
+    fun previewUrl(item: Item, ms: Long): String? {
+        val id = item.partId ?: return null
+        val kind = item.partIndexes ?: return null
+        return url("/library/parts/$id/indexes/${kind.lowercase()}/$ms", token = true)
     }
 
     suspend fun metadata(ratingKey: String, markers: Boolean = false): Item {

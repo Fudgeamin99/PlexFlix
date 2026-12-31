@@ -31,6 +31,62 @@ struct LiveChannel: Identifiable, Hashable {
     let thumb: String?
     var now: Airing?
     var next: Airing?
+
+    /// What is on at this moment, even if the guide was loaded a while ago.
+    func airing(at date: Date) -> Airing? {
+        [now, next].compactMap { $0 }.first { $0.begins <= date && $0.ends > date }
+    }
+}
+
+/// Starred channels, kept per server on this device.
+final class Favourites: ObservableObject {
+    static let shared = Favourites()
+
+    @Published private var all: [String: [String]]
+
+    private init() {
+        all = UserDefaults.standard.dictionary(forKey: "favouriteChannels") as? [String: [String]] ?? [:]
+    }
+
+    func ids(_ server: String?) -> Set<String> { Set(server.flatMap { all[$0] } ?? []) }
+
+    func toggle(_ id: String, _ server: String?) {
+        guard let server else { return }
+        var s = ids(server)
+        if s.remove(id) == nil { s.insert(id) }
+        all[server] = s.sorted()
+        UserDefaults.standard.set(all, forKey: "favouriteChannels")
+    }
+
+    /// The channel `step` places away. With two or more favourites on the list, only those are visited.
+    static func neighbour(of current: String?, in channels: [LiveChannel], favourites: Set<String>, step: Int) -> LiveChannel? {
+        guard channels.count > 1, let at = channels.firstIndex(where: { $0.id == current }) else { return nil }
+        let onlyFavourites = channels.filter { favourites.contains($0.id) }.count > 1
+        var i = at
+        for _ in channels {
+            i = (i + step + channels.count) % channels.count
+            if i != at, !onlyFavourites || favourites.contains(channels[i].id) { return channels[i] }
+        }
+        return nil
+    }
+}
+
+struct FavouriteButton: View {
+    let channel: LiveChannel
+    let server: String?
+    @ObservedObject private var favourites = Favourites.shared
+
+    var body: some View {
+        let on = favourites.ids(server).contains(channel.id)
+        Button { favourites.toggle(channel.id, server) } label: {
+            Image(systemName: on ? "star.fill" : "star")
+                .foregroundColor(on ? .brand : .secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(on ? "Remove \(channel.title) from favourites" : "Add \(channel.title) to favourites")
+    }
 }
 
 enum LiveError: LocalizedError {
@@ -274,6 +330,14 @@ struct LiveTVView: View {
     @State private var channels: [LiveChannel] = []
     @State private var loading = true
     @State private var error: String?
+    @AppStorage("onlyFavourites") private var onlyFavourites = false
+    @ObservedObject private var favourites = Favourites.shared
+
+    private var shown: [LiveChannel] {
+        guard onlyFavourites else { return channels }
+        let f = favourites.ids(app.server?.machineID)
+        return channels.filter { f.contains($0.id) }
+    }
 
     var body: some View {
         List {
@@ -287,13 +351,24 @@ struct LiveTVView: View {
             if let error {
                 ErrorBox(message: error) { await load() }
             }
-            ForEach(channels) { ch in
-                Button {
-                    app.playLive(ch, lineup: channels)
-                } label: {
-                    ChannelRow(channel: ch)
+            if !channels.isEmpty {
+                Toggle("Favourites only", isOn: $onlyFavourites).tint(.brand)
+                if shown.isEmpty {
+                    Text("No favourites yet. Turn this off and tap the star beside a channel.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
                 }
-                .buttonStyle(.plain)
+            }
+            ForEach(shown) { ch in
+                HStack(spacing: 4) {
+                    Button {
+                        app.playLive(ch, lineup: channels)
+                    } label: {
+                        ChannelRow(channel: ch)
+                    }
+                    .buttonStyle(.plain)
+                    FavouriteButton(channel: ch, server: app.server?.machineID)
+                }
             }
         }
         .listStyle(.plain)

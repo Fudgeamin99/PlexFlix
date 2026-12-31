@@ -51,6 +51,8 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Visibility
@@ -992,26 +994,84 @@ fun LibraryScreen(app: AppState, section: Section, nav: (Route) -> Unit, onBack:
     var items by remember(section.key) { mutableStateOf<List<Item>>(emptyList()) }
     var total by remember(section.key) { mutableIntStateOf(Int.MAX_VALUE) }
     var loading by remember(section.key) { mutableStateOf(false) }
+    var query by remember(section.key) { mutableStateOf(LibraryQuery()) }
+    var genres by remember(section.key) { mutableStateOf<List<Genre>>(emptyList()) }
+    var sortOpen by remember { mutableStateOf(false) }
+    var genreOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun more() {
         val api = app.api ?: return
         if (loading || items.size >= total) return
         loading = true
+        val asked = query
         scope.launch {
             try {
-                val (page, t) = api.sectionItems(section.key, items.size, 60)
+                val (page, t) = api.sectionItems(section, asked, items.size, 60)
+                if (asked != query) return@launch
                 items = items + page
                 total = if (page.isEmpty()) items.size else t
             } catch (_: Exception) {
             }
-            loading = false
+            if (asked == query) loading = false
         }
     }
+
+    fun change(q: LibraryQuery) {
+        if (q == query) return
+        query = q
+        items = emptyList()
+        total = Int.MAX_VALUE
+        loading = false
+        more()
+    }
     LaunchedEffect(section.key) { if (items.isEmpty()) more() }
+    LaunchedEffect(section.key) { genres = app.api?.let { a -> runCatching { a.genres(section) }.getOrNull() } ?: emptyList() }
 
     Column {
         BackBar(section.title, onBack)
+        // Sort, genre and unwatched
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box {
+                Chip((LibraryQuery.sorts.firstOrNull { it.first == query.sort }?.second ?: "Sort") + " ▾", false) { sortOpen = true }
+                DropdownMenu(sortOpen, { sortOpen = false }) {
+                    LibraryQuery.sorts.forEach { (key, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            leadingIcon = { if (key == query.sort) Icon(Icons.Filled.Check, null) },
+                            onClick = {
+                                sortOpen = false
+                                change(query.copy(sort = key))
+                            },
+                        )
+                    }
+                }
+            }
+            if (genres.isNotEmpty()) {
+                Box {
+                    Chip((genres.firstOrNull { it.key == query.genre }?.title ?: "Genre") + " ▾", query.genre != null) { genreOpen = true }
+                    DropdownMenu(genreOpen, { genreOpen = false }) {
+                        (listOf(Genre("", "All genres")) + genres).forEach { g ->
+                            DropdownMenuItem(
+                                text = { Text(g.title) },
+                                leadingIcon = { if (g.key == (query.genre ?: "")) Icon(Icons.Filled.Check, null) },
+                                onClick = {
+                                    genreOpen = false
+                                    change(query.copy(genre = g.key.ifEmpty { null }))
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            Chip("Unwatched", query.unwatched) { change(query.copy(unwatched = !query.unwatched)) }
+        }
+        if (items.isEmpty() && !loading && total == 0) CenterNote("Nothing matches these filters.")
         LazyVerticalGrid(
             columns = GridCells.Adaptive(110.dp),
             contentPadding = PaddingValues(16.dp),
@@ -1091,6 +1151,18 @@ private fun CenterNote(text: String) {
 // ---------- Live TV ----------
 
 @Composable
+fun FavouriteStar(app: AppState, ch: LiveChannel) {
+    val on = ch.id in app.favouriteChannels
+    IconButton(onClick = { app.toggleFavourite(ch.id) }, Modifier.tvFocus(CircleShape)) {
+        Icon(
+            if (on) Icons.Filled.Star else Icons.Filled.StarBorder,
+            if (on) "Remove ${ch.title} from favourites" else "Add ${ch.title} to favourites",
+            tint = if (on) Brand else Muted,
+        )
+    }
+}
+
+@Composable
 fun LiveTvScreen(app: AppState) {
     var channels by remember { mutableStateOf<List<LiveChannel>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -1133,10 +1205,20 @@ fun LiveTvScreen(app: AppState) {
             }
         }
         error?.let { e -> item { ErrorBox(e) { load() } } }
-        items(channels, key = { it.dvrKey + "|" + it.id }) { ch ->
+        val shown = if (app.onlyFavourites) channels.filter { it.id in app.favouriteChannels } else channels
+        if (channels.isNotEmpty()) {
+            item {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Chip("★ Favourites only", app.onlyFavourites) { app.toggleOnlyFavourites() }
+                }
+                if (shown.isEmpty()) CenterNote("No favourites yet. Turn this off and choose the star beside a channel.")
+            }
+        }
+        items(shown, key = { it.dvrKey + "|" + it.id }) { ch ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier
-                    .fillMaxWidth()
+                    .weight(1f)
                     .tvFocus()
                     .clickable { app.playLive(ch, channels) }
                     .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
@@ -1172,6 +1254,8 @@ fun LiveTvScreen(app: AppState) {
                 ) {
                     Icon(Icons.Filled.PlayArrow, "Watch", tint = Color.White, modifier = Modifier.size(22.dp))
                 }
+            }
+            FavouriteStar(app, ch)
             }
             HorizontalDivider(color = Color(0xFF1F1F1F))
         }

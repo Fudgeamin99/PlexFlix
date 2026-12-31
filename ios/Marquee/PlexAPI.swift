@@ -233,14 +233,58 @@ struct PlexServer {
         return video.filter { $0.isContinue } + video.filter { !$0.isContinue }
     }
 
-    func sectionItems(_ key: String, start: Int, size: Int) async throws -> (items: [PlexItem], total: Int) {
-        let c = try await get(MetadataContainer.self, "/library/sections/\(key)/all", [
-            URLQueryItem(name: "sort", value: "titleSort"),
+    func sectionItems(_ section: PlexSection, _ query: LibraryQuery = LibraryQuery(), start: Int, size: Int) async throws -> (items: [PlexItem], total: Int) {
+        var q = [URLQueryItem(name: "sort", value: query.sort)]
+        if query.unwatched || query.genre != nil {
+            q.append(URLQueryItem(name: "type", value: section.type == "show" ? "2" : "1"))
+        }
+        if query.unwatched { q.append(URLQueryItem(name: section.type == "show" ? "unwatchedLeaves" : "unwatched", value: "1")) }
+        if let g = query.genre { q.append(URLQueryItem(name: "genre", value: g)) }
+        let c = try await get(MetadataContainer.self, "/library/sections/\(section.key)/all", q + [
             URLQueryItem(name: "X-Plex-Container-Start", value: String(start)),
             URLQueryItem(name: "X-Plex-Container-Size", value: String(size)),
         ])
         let total = c.totalSize ?? (c.items.count < size ? start + c.items.count : Int.max)
         return (c.items, total)
+    }
+
+    private func dictionaries(_ d: Data, _ name: String) -> [[String: Any]] {
+        let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+        return (obj?["MediaContainer"] as? [String: Any])?[name] as? [[String: Any]] ?? []
+    }
+
+    private func text(_ v: Any?) -> String? { (v as? String) ?? (v as? NSNumber)?.stringValue }
+
+    func genres(_ section: PlexSection) async throws -> [Genre] {
+        let d = try await data("/library/sections/\(section.key)/genre", [URLQueryItem(name: "type", value: section.type == "show" ? "2" : "1")])
+        return dictionaries(d, "Directory").compactMap { g in
+            guard let k = text(g["key"]), let t = g["title"] as? String else { return nil }
+            return Genre(id: k, title: t)
+        }
+    }
+
+    /// Searches online for subtitles, through the server.
+    func findSubtitles(_ ratingKey: String, language: String) async throws -> [SubtitleHit] {
+        let d = try await data("/library/metadata/\(ratingKey)/subtitles", [
+            URLQueryItem(name: "language", value: language),
+            URLQueryItem(name: "hearingImpaired", value: "0"),
+            URLQueryItem(name: "forced", value: "0"),
+        ])
+        return dictionaries(d, "Stream").compactMap { s in
+            guard let key = text(s["key"]) else { return nil }
+            return SubtitleHit(key: key, label: text(s["title"]) ?? text(s["extendedDisplayTitle"]) ?? text(s["displayTitle"]) ?? "Subtitles")
+        }
+    }
+
+    /// The server fetches the subtitle in the background; it shows up among the item's tracks a little later.
+    func addSubtitle(_ ratingKey: String, _ hit: SubtitleHit) async throws {
+        _ = try await data("/library/metadata/\(ratingKey)/subtitles", [URLQueryItem(name: "key", value: hit.key)], method: "PUT")
+    }
+
+    /// A small picture of the video at this moment, if the server has made them.
+    func previewURL(_ part: PlexPart, ms: Int) -> URL? {
+        guard let id = part.id, let kind = part.indexes, !kind.isEmpty else { return nil }
+        return url("/library/parts/\(id)/indexes/\(kind.lowercased())/\(ms)", [], token: true)
     }
 
     func metadata(_ ratingKey: String, markers: Bool = false) async throws -> PlexItem {

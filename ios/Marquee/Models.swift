@@ -110,6 +110,8 @@ struct PlexPart: Codable {
     let key: String?
     let container: String?
     let size: Int64?
+    /// "sd" when the server has made preview pictures for this file.
+    let indexes: String?
     let Stream: [PlexStream]?
 }
 
@@ -338,4 +340,29 @@ extension PlexItem {
         }
         return s
     }
+}
+
+/// A subtitle found by Plex's online search.
+struct SubtitleHit: Identifiable, Hashable {
+    let key: String
+    let label: String
+    var id: String { key }
+}
+
+struct LibraryQuery: Hashable {
+    var sort = "titleSort"
+    var unwatched = false
+    var genre: String?
+
+    static let sorts: [(key: String, label: String)] = [
+        ("titleSort", "A to Z"),
+        ("addedAt:desc", "Newly added"),
+        ("originallyAvailableAt:desc", "Newest release"),
+        ("audienceRating:desc", "Top rated"),
+    ]
+}
+
+struct Genre: Identifiable, Hashable {
+    let id: String
+    let title: String
 }

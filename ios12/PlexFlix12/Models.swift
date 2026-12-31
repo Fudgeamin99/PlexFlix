@@ -109,9 +109,11 @@ struct PlexPart: Codable {
     let key: String?
     let container: String?
     let size: Int64?
+    /// "sd" when the server has made preview pictures for this file.
+    let indexes: String?
     let Stream: [PlexStream]?
 
-    enum CodingKeys: String, CodingKey { case id, key, container, size, Stream }
+    enum CodingKeys: String, CodingKey { case id, key, container, size, indexes, Stream }
 
     /// Tracks that can't be read are skipped, so one odd track never hides a title.
     init(from decoder: Decoder) throws {
@@ -120,6 +122,7 @@ struct PlexPart: Codable {
         key = try c.decodeIfPresent(String.self, forKey: .key)
         container = try c.decodeIfPresent(String.self, forKey: .container)
         size = try c.decodeIfPresent(Int64.self, forKey: .size)
+        indexes = try? c.decodeIfPresent(String.self, forKey: .indexes)
         Stream = (try? c.decodeIfPresent(Lossy<PlexStream>.self, forKey: .Stream))?.items
     }
 }
@@ -349,4 +352,23 @@ extension PlexItem {
         }
         return s
     }
+}
+
+/// A subtitle found by Plex's online search.
+struct SubtitleHit {
+    let key: String
+    let label: String
+}
+
+struct LibraryQuery: Equatable {
+    var sort = LibraryQuery.sorts[0].key
+    var unwatched = false
+    var genre: String?
+
+    static let sorts: [(key: String, label: String)] = [
+        ("titleSort", "A to Z"),
+        ("addedAt:desc", "Newly added"),
+        ("originallyAvailableAt:desc", "Newest release"),
+        ("audienceRating:desc", "Top rated"),
+    ]
 }

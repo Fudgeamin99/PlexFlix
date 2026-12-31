@@ -15,6 +15,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -86,7 +90,11 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -111,14 +119,18 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.UUID
 
 enum class Panel { None, AudioSubs, Quality, Episodes, Channels }
@@ -158,6 +170,19 @@ class PlaybackController(context: Context, private val app: AppState) {
     var flash by mutableIntStateOf(0); private set
     var liveChannel by mutableStateOf<LiveChannel?>(null); private set
     var channels by mutableStateOf<List<LiveChannel>>(emptyList()); private set
+
+    var lastChannel by mutableStateOf<LiveChannel?>(null); private set
+    var preview by mutableStateOf<ImageBitmap?>(null); private set
+    var subtitleHits by mutableStateOf<List<SubtitleHit>>(emptyList()); private set
+    var subtitleNote by mutableStateOf<String?>(null); private set
+    private var tuneId = 0
+    private var tuned: LiveChannel? = null
+    private var flickJob: Job? = null
+    private var previewWanted = -1L
+    private var previewLoading = false
+    private val previewCache = HashMap<Long, ImageBitmap>()
+    private var seekTarget: Long? = null   // the last jump, so a stream that breaks on it can be reopened there
+    private var seekAt = 0L
 
     // Brightness (0–1, applied to the window by the screen), phone volume, orientation, stats
     var brightness by mutableStateOf(0.5f)
@@ -431,7 +456,7 @@ class PlaybackController(context: Context, private val app: AppState) {
 
     val subtitle: String?
         get() {
-            liveChannel?.let { ch -> return ch.now?.let { "${it.title} · ${it.timeRange}" } }
+            liveChannel?.let { ch -> return ch.airing()?.let { "${it.title} · ${it.timeRange}" } }
             val i = item ?: return null
             return if (i.type == "episode") "${i.episodeLabel} · ${i.title}" else i.year?.toString()
         }
@@ -475,6 +500,12 @@ class PlaybackController(context: Context, private val app: AppState) {
         endSession()
         error = null
         buffering = true
+        preview = null
+        previewCache.clear()
+        previewWanted = -1
+        subtitleHits = emptyList()
+        subtitleNote = null
+        seekTarget = null
         showSkipIntro = false
         showNextUp = false
         intro = null
@@ -548,33 +579,93 @@ class PlaybackController(context: Context, private val app: AppState) {
 
     // ---------- Live TV ----------
 
-    fun tune(ch: LiveChannel) {
+    fun tune(ch: LiveChannel, retry: Boolean = true) {
         panel = Panel.None
+        flickJob?.cancel()
+        val id = ++tuneId
+        tuned?.let { if (it.id != ch.id) lastChannel = it }
+        tuned = ch
+        liveChannel = ch
+        error = null
+        buffering = true
+        badge = "LIVE"
         scope.launch {
             endLiveSession()
-            liveChannel = ch
-            error = null
-            buffering = true
-            badge = "LIVE"
+            if (id != tuneId || stopped) return@launch
             triedDirect = false
             session = UUID.randomUUID().toString()
+            val s = session
             val a = api
             if (a == null) {
                 error = "Not connected to a server."
                 return@launch
             }
             try {
-                val (path, part) = a.tune(ch, session)
-                if (stopped || liveChannel?.id != ch.id) return@launch
+                // On the app's scope, so a tuner that answers after leaving the channel is still let go.
+                val reply = app.scope.async {
+                    val r = a.tune(ch, s)
+                    if (stopped || id != tuneId) {
+                        a.endLive(r.first, s)
+                        null
+                    } else {
+                        r
+                    }
+                }
+                val (path, part) = reply.await() ?: return@launch
+                if (stopped || id != tuneId) {
+                    app.scope.launch { a.endLive(path, s) }
+                    return@launch
+                }
                 liveSessionPath = path
                 liveDirectKey = part
                 isTranscode = true
-                playUrl(a.liveStreamUrl(path, session), C.TIME_UNSET)
+                playUrl(a.liveStreamUrl(path, s), C.TIME_UNSET)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (id != tuneId) return@launch
+                if (retry && e.message?.startsWith("All tuners are busy") == true) {
+                    // The server may still be letting go of the last channel.
+                    delay(2500)
+                    if (id == tuneId && !stopped) tune(ch, retry = false)
+                    return@launch
+                }
                 error = e.message ?: "Plex couldn't tune that channel."
                 buffering = false
             }
             poke()
+        }
+    }
+
+    /** Moves up or down the channel list. The name changes at once; the tuner follows when the flicking stops. */
+    fun flick(step: Int) {
+        if (!isLive) return
+        val next = neighbourChannel(liveChannel?.id, channels, app.favouriteChannels, step) ?: return
+        tuneId++   // a channel still being tuned is no longer wanted
+        liveChannel = next
+        error = null
+        buffering = true
+        player.pause()
+        poke()
+        flickJob?.cancel()
+        flickJob = scope.launch {
+            delay(700)
+            scope.launch { tune(next) }   // separate, because tuning cancels this waiting job
+        }
+    }
+
+    fun tuneLast() {
+        lastChannel?.let { tune(it) }
+    }
+
+    /** Reloads the guide, which may be from hours ago. */
+    private fun refreshChannels() {
+        val a = api ?: return
+        scope.launch {
+            val fresh = runCatching { a.liveChannels() }.getOrNull()
+            if (fresh.isNullOrEmpty()) return@launch
+            channels = fresh
+            fresh.firstOrNull { it.id == liveChannel?.id }?.let { liveChannel = it }
         }
     }
 
@@ -629,6 +720,17 @@ class PlaybackController(context: Context, private val app: AppState) {
             playUrl(a.url(key, token = true), C.TIME_UNSET)
             return
         }
+        // A jump broke the stream: open a fresh one at the chosen time, once.
+        val target = seekTarget
+        if (!isLive && !isLocal && target != null && System.currentTimeMillis() - seekAt < 30_000) {
+            seekTarget = null
+            if (isTranscode && a != null) {
+                val s = session
+                app.scope.launch { runCatching { a.stopTranscode(s) } }
+            }
+            startStream(target)
+            return
+        }
         error = "Playback failed (${e.errorCodeName})."
         buffering = false
     }
@@ -651,7 +753,7 @@ class PlaybackController(context: Context, private val app: AppState) {
     fun seekBy(deltaMs: Long) {
         val upper = if (duration > 0) duration else Long.MAX_VALUE
         val t = (player.currentPosition + deltaMs).coerceIn(0L, upper)
-        player.seekTo(t)
+        jump(t)
         position = t
         flash = if (deltaMs < 0) -1 else 1
         flashJob?.cancel()
@@ -662,14 +764,56 @@ class PlaybackController(context: Context, private val app: AppState) {
         poke()
     }
 
+    private fun jump(t: Long) {
+        seekTarget = t
+        seekAt = System.currentTimeMillis()
+        player.seekTo(t)
+    }
+
+    /** One request at a time, always for the newest position, so fast dragging doesn't queue up old pictures. */
+    private fun updatePreview() {
+        val a = api ?: return
+        val i = item ?: return
+        val ms = scrubPos.toLong() / 5000 * 5000   // pictures are a few seconds apart anyway
+        if (i.partIndexes == null || localFile != null || ms == previewWanted) return
+        previewWanted = ms
+        previewCache[ms]?.let {
+            preview = it
+            return
+        }
+        if (previewLoading) return
+        val u = a.previewUrl(i, ms) ?: return
+        previewLoading = true
+        scope.launch {
+            val image = withContext(Dispatchers.IO) {
+                runCatching {
+                    Http.quick.newCall(okhttp3.Request.Builder().url(u).build()).execute().use { r ->
+                        val bytes = if (r.isSuccessful) r.body?.bytes() else null
+                        bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
+            previewLoading = false
+            if (image == null || item?.ratingKey != i.ratingKey) return@launch
+            if (previewCache.size > 60) previewCache.clear()
+            previewCache[ms] = image
+            preview = image
+            if (previewWanted != ms && scrubbing) {
+                previewWanted = -1
+                updatePreview()
+            }
+        }
+    }
+
     fun onScrub(v: Float) {
         scrubbing = true
         scrubPos = v
+        updatePreview()
         poke()
     }
 
     fun onScrubEnd() {
-        player.seekTo(scrubPos.toLong())
+        jump(scrubPos.toLong())
         position = scrubPos.toLong()
         scrubbing = false
         poke()
@@ -677,7 +821,7 @@ class PlaybackController(context: Context, private val app: AppState) {
 
     fun skipIntro() {
         val (_, end) = intro ?: return
-        player.seekTo(end)
+        jump(end)
         showSkipIntro = false
     }
 
@@ -692,6 +836,7 @@ class PlaybackController(context: Context, private val app: AppState) {
 
     fun open(p: Panel) {
         panel = p
+        if (p == Panel.Channels) refreshChannels()
         poke()
     }
 
@@ -715,6 +860,56 @@ class PlaybackController(context: Context, private val app: AppState) {
     fun selectAudio(id: Int) = changeStreams(audio = id, subtitle = null)
 
     fun selectSubtitle(id: Int) = changeStreams(audio = null, subtitle = id)
+
+    fun searchSubtitles() {
+        val a = api ?: return
+        val i = item ?: return
+        if (localFile != null) return
+        subtitleHits = emptyList()
+        subtitleNote = "Searching…"
+        scope.launch {
+            try {
+                val hits = a.findSubtitles(i.ratingKey, Locale.getDefault().language.ifEmpty { "en" })
+                if (item?.ratingKey != i.ratingKey) return@launch
+                subtitleHits = hits.take(20)
+                subtitleNote = if (hits.isEmpty()) "No subtitles were found online for this title." else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                subtitleNote = "Couldn't search: ${e.message} Only the server's owner can add subtitles."
+            }
+        }
+    }
+
+    /** Asks the server to fetch a subtitle, waits for it to appear, then turns it on. */
+    fun addSubtitle(hit: SubtitleHit) {
+        val a = api ?: return
+        val i = item ?: return
+        val before = subtitleStreams.map { it.id }.toSet()
+        subtitleHits = emptyList()
+        subtitleNote = "Adding…"
+        scope.launch {
+            try {
+                a.addSubtitle(i.ratingKey, hit)
+                repeat(10) {
+                    delay(2000)
+                    if (item?.ratingKey != i.ratingKey) return@launch
+                    val fresh = runCatching { a.metadata(i.ratingKey, markers = true) }.getOrNull()
+                    val new = fresh?.streams?.firstOrNull { it.type == 3 && it.id !in before }
+                    if (new != null) {
+                        subtitleNote = null
+                        selectSubtitle(new.id)
+                        return@launch
+                    }
+                }
+                subtitleNote = "The server hasn't added that subtitle yet. Try again in a minute, or pick another."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                subtitleNote = e.message
+            }
+        }
+    }
 
     private fun changeStreams(audio: Int?, subtitle: Int?) {
         val a = api ?: return
@@ -898,6 +1093,8 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (e.key) {
+                    Key.ChannelUp -> { ctl.flick(1); ctl.isLive }
+                    Key.ChannelDown -> { ctl.flick(-1); ctl.isLive }
                     Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { ctl.togglePlay(); true }
                     Key.MediaFastForward -> { if (!ctl.isLive) ctl.seekBy(10_000); true }
                     Key.MediaRewind -> { if (!ctl.isLive) ctl.seekBy(-10_000); true }
@@ -915,7 +1112,30 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
                     }
                 }
             }
-            .focusable(),
+            .focusable()
+            // Watches from above without taking touches away from the controls: two fingers zoom,
+            // and on live TV a sideways swipe changes the channel.
+            .pointerInput(ctl) {
+                awaitEachGesture {
+                    val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var zoom = 1f
+                    var fingers = 1
+                    var end = first.position
+                    do {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        fingers = maxOf(fingers, e.changes.count { it.pressed })
+                        zoom *= e.calculateZoom()
+                        e.changes.firstOrNull { it.id == first.id }?.let { end = it.position }
+                    } while (e.changes.any { it.pressed })
+                    if (ctl.panel != Panel.None || app.inPip) return@awaitEachGesture
+                    val move = end - first.position
+                    if (fingers > 1) {
+                        if (zoom > 1.12f) app.setZoom(true) else if (zoom < 0.88f) app.setZoom(false)
+                    } else if (ctl.isLive && kotlin.math.abs(move.x) > 70.dp.toPx() && kotlin.math.abs(move.x) > kotlin.math.abs(move.y) * 1.5f) {
+                        ctl.flick(if (move.x < 0) 1 else -1)
+                    }
+                }
+            },
     ) {
         AndroidView(
             factory = { c ->
@@ -926,6 +1146,9 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     setKeepContentOnPlayerReset(true)
                 }
+            },
+            update = {
+                it.resizeMode = if (app.zoomToFill && !app.inPip) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -1168,6 +1391,8 @@ private fun Controls(
                     IconButton(onClick = { ctl.seekBy(-10_000) }, Modifier.size(56.dp)) {
                         Icon(Icons.Filled.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(36.dp))
                     }
+                } else if (ctl.channels.size > 1) {
+                    ChannelStep("CH −", "Previous channel") { ctl.flick(-1) }
                 }
                 IconButton(
                     onClick = { ctl.togglePlay() },
@@ -1186,6 +1411,8 @@ private fun Controls(
                     IconButton(onClick = { ctl.seekBy(10_000) }, Modifier.size(56.dp)) {
                         Icon(Icons.Filled.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(36.dp))
                     }
+                } else if (ctl.channels.size > 1) {
+                    ChannelStep("CH +", "Next channel") { ctl.flick(1) }
                 }
             }
 
@@ -1193,8 +1420,9 @@ private fun Controls(
 
             if (ctl.isLive) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    ctl.liveChannel?.now?.let { ProgressLine(it.progress(), Modifier.widthIn(max = 260.dp)) }
+                    ctl.liveChannel?.airing()?.let { ProgressLine(it.progress(), Modifier.widthIn(max = 260.dp)) }
                     Spacer(Modifier.weight(1f))
+                    if (ctl.lastChannel != null) BarButton("Last channel", Icons.Filled.History) { ctl.tuneLast() }
                     BarButton("Channels", Icons.AutoMirrored.Filled.List) { ctl.open(Panel.Channels) }
                 }
             } else {
@@ -1202,14 +1430,39 @@ private fun Controls(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     val shown = if (ctl.scrubbing) ctl.scrubPos.toLong() else ctl.position
                     Text(timeString(shown), color = Color.White, fontSize = 12.sp)
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
+                    val picture = ctl.preview
+                    if (ctl.scrubbing && picture != null) {
+                        val at = maxWidth * (ctl.scrubPos / maxOf(ctl.duration, 1L)).coerceIn(0f, 1f)
+                        val left = (at - 88.dp).coerceIn(0.dp, maxOf(maxWidth - 176.dp, 0.dp))
+                        androidx.compose.ui.window.Popup(
+                            alignment = Alignment.TopStart,
+                            offset = with(androidx.compose.ui.platform.LocalDensity.current) {
+                                androidx.compose.ui.unit.IntOffset(left.roundToPx(), -(128.dp).roundToPx())
+                            },
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                androidx.compose.foundation.Image(
+                                    picture, null, contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .size(176.dp, 99.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color.Black)
+                                        .border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(6.dp)),
+                                )
+                                Text(timeString(ctl.scrubPos.toLong()), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+                    }
                     Slider(
                         value = shown.toFloat().coerceIn(0f, maxOf(ctl.duration, 1L).toFloat()),
                         onValueChange = { ctl.onScrub(it) },
                         onValueChangeFinished = { ctl.onScrubEnd() },
                         valueRange = 0f..maxOf(ctl.duration, 1L).toFloat(),
                         colors = SliderDefaults.colors(thumbColor = Brand, activeTrackColor = Brand, inactiveTrackColor = Color.White.copy(alpha = 0.3f)),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    }
                     Text("-" + timeString(maxOf(ctl.duration - shown, 0L)), color = Color.White, fontSize = 12.sp)
                 }
                 // Bottom bar: icon beside the label in landscape, icon above it in portrait so all four fit.
@@ -1222,6 +1475,20 @@ private fun Controls(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChannelStep(title: String, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .tvFocus()
+            .clickable(onClickLabel = label, onClick = onClick)
+            .size(72.dp, 56.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
     }
 }
 
@@ -1335,6 +1602,14 @@ private fun SidePanel(app: AppState, ctl: PlaybackController) {
                         items(ctl.subtitleStreams) { s ->
                             OptionRow(s.label, s.id == ctl.selectedSubtitle, !ctl.isLocal) { ctl.selectSubtitle(s.id) }
                         }
+                        if (!ctl.isLocal) {
+                            item { PanelHeader("More subtitles") }
+                            item { OptionRow("Find subtitles online…", false, true) { ctl.searchSubtitles() } }
+                            ctl.subtitleNote?.let { n ->
+                                item { Text(n, color = Color(0xFFA3A3A3), fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+                            }
+                            items(ctl.subtitleHits) { h -> OptionRow(h.label, false, true) { ctl.addSubtitle(h) } }
+                        }
                     }
                     Panel.Quality -> {
                         items(Quality.all) { q -> OptionRow(q.label, q == ctl.quality, !ctl.isLocal) { ctl.chooseQuality(q) } }
@@ -1372,9 +1647,10 @@ private fun SidePanel(app: AppState, ctl: PlaybackController) {
                     }
                     Panel.Channels -> items(ctl.channels) { ch ->
                         val current = ch.id == ctl.liveChannel?.id
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .tvFocus()
                                 .clickable { ctl.tune(ch) }
                                 .padding(vertical = 6.dp),
@@ -1388,8 +1664,10 @@ private fun SidePanel(app: AppState, ctl: PlaybackController) {
                                     color = if (current) Brand else Color.White,
                                     fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
                                 )
-                                ch.now?.let { Text(it.title, color = Color(0xFFA3A3A3), fontSize = 12.sp, maxLines = 1) }
+                                ch.airing()?.let { Text(it.title, color = Color(0xFFA3A3A3), fontSize = 12.sp, maxLines = 1) }
                             }
+                        }
+                        FavouriteStar(app, ch)
                         }
                     }
                     Panel.None -> Unit

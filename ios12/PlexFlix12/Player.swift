@@ -164,13 +164,86 @@ final class ChannelPanel: UIView, UITableViewDataSource, UITableViewDelegate {
         c.subtitle.text = [on ? "Watching" : nil, show.map { "\($0.title) · \($0.timeRange)" }].compactMap { $0 }.joined(separator: "\n")
         c.subtitle.textColor = on ? .brand : .dim
         c.summary.isHidden = true
-        c.button.isHidden = true
+        let server = App.shared.server?.machineID
+        c.showStar(Favourites.ids(server).contains(ch.id)) { [weak self] in
+            Favourites.toggle(ch.id, server)
+            self?.table.reloadData()
+        }
         return c
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let ch = channels[indexPath.row]
         if ch.id == playing { onClose?() } else { onPick?(ch) }
+    }
+}
+
+/// The picture above the timeline while dragging along it.
+final class ScrubPreview: UIView {
+    private let picture = UIImageView(frame: .zero)
+    private let time = makeLabel(nil, 14, .bold)
+    private let cache = NSCache<NSNumber, UIImage>()
+    private var wanted = -1
+    private var loading = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        isUserInteractionEnabled = false
+        cache.countLimit = 60
+        picture.contentMode = .scaleAspectFit
+        picture.backgroundColor = .black
+        picture.layer.cornerRadius = 6
+        picture.clipsToBounds = true
+        picture.layer.borderWidth = 1
+        picture.layer.borderColor = UIColor(white: 1, alpha: 0.5).cgColor
+        time.textAlignment = .center
+        addSubview(picture)
+        addSubview(time)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        picture.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height - 24)
+        time.frame = CGRect(x: 0, y: bounds.height - 22, width: bounds.width, height: 22)
+    }
+
+    /// `url` gives the picture for a time in milliseconds.
+    func show(_ seconds: Double, url: @escaping (Int) -> URL?) {
+        time.text = timeString(seconds)
+        wanted = Int(seconds / 5) * 5000   // pictures are a few seconds apart anyway
+        if let hit = cache.object(forKey: NSNumber(value: wanted)) { picture.image = hit }
+        load(url)
+    }
+
+    func reset() {
+        isHidden = true
+        picture.image = nil
+        cache.removeAllObjects()
+        wanted = -1
+    }
+
+    /// One request at a time, always for the newest position, so fast dragging doesn't queue up old pictures.
+    private func load(_ url: @escaping (Int) -> URL?) {
+        let ms = wanted
+        guard !loading, ms >= 0, cache.object(forKey: NSNumber(value: ms)) == nil, let u = url(ms) else { return }
+        loading = true
+        URLSession.shared.dataTask(with: u) { [weak self] data, response, _ in
+            let ok = (response as? HTTPURLResponse)?.statusCode == 200
+            let image = ok ? data.flatMap { UIImage(data: $0) } : nil
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.loading = false
+                guard self.wanted >= 0 else { return }
+                if let image = image {
+                    self.cache.setObject(image, forKey: NSNumber(value: ms))
+                    self.picture.image = image
+                }
+                if self.wanted != ms { self.load(url) }
+            }
+        }.resume()
     }
 }
 
@@ -211,6 +284,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private var channel: LiveChannel?
     private var channels: [LiveChannel]
     private var flickTimer: Timer?
+    private var tuned: LiveChannel?         // the channel on now, and the one before it
+    private var lastChannel: LiveChannel?
+    private let preview = ScrubPreview(frame: CGRect(x: 0, y: 0, width: 224, height: 150))
     private var episodes: [PlexItem] = []
     private var quality = Quality.all[0]
     private var session = UUID().uuidString
@@ -376,6 +452,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             guard let self = self else { return }
             self.scrubbing = dragging
             self.nowLabel.text = timeString(Double(value))
+            self.showPreview(dragging ? Double(value) : nil)
             if !dragging { self.jump(to: Double(value)) }
             self.poke()
         }
@@ -383,7 +460,14 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         tracksButton.onTap = { [weak self] in self?.showTracks() }
         qualityButton.onTap = { [weak self] in self?.showQuality() }
         listButton.onTap = { [weak self] in self?.showList() }
-        nextButton.onTap = { [weak self] in self?.playNext() }
+        nextButton.onTap = { [weak self] in
+            guard let self = self else { return }
+            guard self.isLive else { return self.playNext() }
+            if let last = self.lastChannel {
+                self.tune(last)
+                self.poke()
+            }
+        }
         let buttons = stack(.horizontal, 4, [tracksButton, qualityButton, listButton, nextButton], distribute: .fillProportionally)
         for b in [tracksButton, qualityButton, listButton, nextButton] {
             b.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
@@ -408,6 +492,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             bottom.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -8),
         ])
 
+        controls.addSubview(preview)
         spinner.isUserInteractionEnabled = false
         view.center(spinner)
 
@@ -456,6 +541,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private func load(_ base: PlexItem, resumeAt: Double?) {
         endSession()
         closePanel()
+        preview.reset()
         nextCard.isHidden = true
         loadID += 1
         let id = loadID
@@ -597,8 +683,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     /// Moves up or down the channel list. The name changes at once; the tuner follows when the flicking stops.
     private func flick(by step: Int) {
-        guard isLive, channels.count > 1, let i = channels.firstIndex(where: { $0.id == channel?.id }) else { return }
-        let next = channels[(i + step + channels.count) % channels.count]
+        guard isLive, let next = Favourites.neighbour(of: channel?.id, in: channels,
+                                                      favourites: Favourites.ids(App.shared.server?.machineID), step: step) else { return }
         loadID += 1        // a channel still being tuned is no longer wanted
         channel = next
         clearError()
@@ -618,6 +704,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         player.pause()
         player.replaceCurrentItem(with: nil)
         channel = ch
+        if let t = tuned, t.id != ch.id { lastChannel = t }
+        tuned = ch
         clearError()
         spinner.startAnimating()
         badge.text = "LIVE"
@@ -673,12 +761,13 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         }
         timeRow.isHidden = isLive
         tracksButton.setTitle(isLive ? "Subtitles" : "Audio & Subtitles", for: .normal)
-        tracksButton.isHidden = isLive ? captions == nil : localFile != nil || streams(2).count + streams(3).count == 0
+        tracksButton.isHidden = isLive ? captions == nil : localFile != nil || item == nil
         qualityButton.isHidden = isLive || localFile != nil
         qualityButton.setTitle("Quality: \(quality.short)", for: .normal)
         listButton.setTitle(isLive ? "Channels" : "Episodes", for: .normal)
         listButton.isHidden = isLive ? channels.count < 2 : episodes.isEmpty
-        nextButton.isHidden = nextEpisode == nil
+        nextButton.setTitle(isLive ? "Last channel" : "Next episode", for: .normal)
+        nextButton.isHidden = isLive ? lastChannel == nil : nextEpisode == nil
         slider.maximumValue = Float(max(duration, 1))
         endLabel.text = timeString(duration)
     }
@@ -827,6 +916,20 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         }
     }
 
+    /// Shows the picture for a time above the slider's knob, or hides it.
+    private func showPreview(_ seconds: Double?) {
+        guard let secs = seconds, let api = api, let part = item?.Media?.first?.Part?.first, part.indexes?.isEmpty == false else {
+            preview.isHidden = true
+            return
+        }
+        let track = slider.convert(slider.bounds, to: controls)
+        let x = track.minX + track.width * CGFloat(secs / max(duration, 1))
+        let half = preview.bounds.width / 2
+        preview.center = CGPoint(x: min(max(x, half + 8), controls.bounds.width - half - 8), y: track.minY - preview.bounds.height / 2 - 8)
+        preview.isHidden = false
+        preview.show(secs) { api.previewURL(part, ms: $0) }
+    }
+
     private func isNear(_ secs: Double, _ target: Double) -> Bool { secs > target - 4 && secs < target + 8 }
 
     private func check(_ id: Int, after delay: Double, last: Bool) {
@@ -943,7 +1046,55 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         c += subs.map { s in
             Choice(title: "Subtitles: \(s.label)", checked: s.id == currentSub) { [weak self] in self?.setTracks(audio: nil, subtitle: s.id) }
         }
+        c.append(Choice(title: "Find subtitles online…") { [weak self] in self?.findSubtitles() })
         menu("Audio & Subtitles", from: tracksButton, c)
+    }
+
+    private func findSubtitles() {
+        guard let api = api, let it = item else { return }
+        let id = loadID, language = Locale.current.languageCode ?? "en"
+        flash("Searching…")
+        api.findSubtitles(it.ratingKey, language: language) { [weak self] result in
+            guard let self = self, id == self.loadID, !self.closed, self.presentedViewController == nil else { return }
+            switch result {
+            case .failure(let e):
+                self.alert(e.localizedDescription + "\n\nOnly the server's owner can add subtitles.", title: "Couldn't search")
+            case .success(let hits):
+                guard !hits.isEmpty else { return self.alert("No subtitles were found online for this title.") }
+                self.menu("Subtitles found", from: self.tracksButton, hits.prefix(12).map { h in
+                    Choice(title: h.label) { [weak self] in self?.add(h, to: it) }
+                })
+            }
+        }
+    }
+
+    /// Asks the server to fetch a subtitle, then waits for it to appear and turns it on.
+    private func add(_ hit: SubtitleHit, to it: PlexItem) {
+        guard let api = api else { return }
+        let id = loadID, before = Set(streams(3).map { $0.id })
+        flash("Adding…")
+        api.addSubtitle(it.ratingKey, hit) { [weak self] result in
+            guard let self = self, id == self.loadID, !self.closed else { return }
+            if case .failure(let e) = result { return self.alert(e.localizedDescription) }
+            self.waitForSubtitle(it, before: before, id: id, tries: 10)
+        }
+    }
+
+    private func waitForSubtitle(_ it: PlexItem, before: Set<Int>, id: Int, tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self = self, let api = self.api, id == self.loadID, !self.closed else { return }
+            api.metadata(it.ratingKey, markers: true) { [weak self] result in
+                guard let self = self, id == self.loadID, !self.closed else { return }
+                let subs = result.value?.Media?.first?.Part?.first?.Stream?.filter { $0.streamType == 3 } ?? []
+                if let new = subs.first(where: { !before.contains($0.id) }) {
+                    self.setTracks(audio: nil, subtitle: new.id)
+                } else if tries > 1 {
+                    self.waitForSubtitle(it, before: before, id: id, tries: tries - 1)
+                } else {
+                    self.alert("The server hasn't added that subtitle yet. Try again in a minute, or pick another.")
+                }
+            }
+        }
     }
 
     private func setTracks(audio: Int?, subtitle: Int?) {

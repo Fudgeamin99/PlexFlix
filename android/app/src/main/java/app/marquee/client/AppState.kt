@@ -58,6 +58,40 @@ class AppState(context: Context) {
 
     val appContext: Context = context.applicationContext
 
+    // Starred channels, kept per server on this device.
+    private var favourites by mutableStateOf<Map<String, Set<String>>>(
+        prefs.all.filterKeys { it.startsWith("fav.") }.mapNotNull { (k, _) ->
+            prefs.getStringSet(k, null)?.let { k.removePrefix("fav.") to it.toSet() }
+        }.toMap(),
+    )
+
+    val favouriteChannels: Set<String> get() = server?.machineId?.let { favourites[it] } ?: emptySet()
+
+    var onlyFavourites by mutableStateOf(prefs.getBoolean("onlyFavourites", false))
+        private set
+
+    /** The picture is enlarged to fill the screen, cropping the edges. */
+    var zoomToFill by mutableStateOf(prefs.getBoolean("zoomToFill", false))
+        private set
+
+    fun toggleFavourite(id: String) {
+        val s = server?.machineId ?: return
+        val now = favourites[s] ?: emptySet()
+        val new = if (id in now) now - id else now + id
+        favourites = favourites + (s to new)
+        prefs.edit().putStringSet("fav.$s", new).apply()
+    }
+
+    fun toggleOnlyFavourites() {
+        onlyFavourites = !onlyFavourites
+        prefs.edit().putBoolean("onlyFavourites", onlyFavourites).apply()
+    }
+
+    fun setZoom(on: Boolean) {
+        zoomToFill = on
+        prefs.edit().putBoolean("zoomToFill", on).apply()
+    }
+
     /** For fire-and-forget calls (progress reports) that must outlive a screen. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 

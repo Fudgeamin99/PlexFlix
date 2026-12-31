@@ -46,6 +46,8 @@ data class Item(
     val partKey: String?,
     val partContainer: String?,
     val partSize: Long?,
+    /** "sd" when the server has made preview pictures for this file. */
+    val partIndexes: String?,
     val streams: List<Stream>,
     val markers: List<Marker>,
     val roles: List<String>,
@@ -94,6 +96,7 @@ data class Item(
                 partKey = part?.str("key"),
                 partContainer = part?.str("container"),
                 partSize = part?.long("size"),
+                partIndexes = part?.str("indexes"),
                 streams = part?.arr("Stream")?.mapNotNull { s ->
                     val id = s.int("id") ?: return@mapNotNull null
                     Stream(id, s.int("streamType") ?: 0, s.str("extendedDisplayTitle", "displayTitle") ?: "Track $id", s.bool("selected") ?: false)
@@ -223,6 +226,38 @@ data class LiveChannel(
     val next: Airing? = null,
 ) {
     val label: String get() = if (number.isEmpty()) title else "$number  $title"
+
+    /** What is on at this moment, even if the guide was loaded a while ago. */
+    fun airing(at: Long = System.currentTimeMillis()): Airing? = listOfNotNull(now, next).firstOrNull { it.begins <= at && it.ends > at }
+}
+
+/** A subtitle found by Plex's online search. */
+data class SubtitleHit(val key: String, val label: String)
+
+data class Genre(val key: String, val title: String)
+
+data class LibraryQuery(val sort: String = "titleSort", val unwatched: Boolean = false, val genre: String? = null) {
+    companion object {
+        val sorts = listOf(
+            "titleSort" to "A to Z",
+            "addedAt:desc" to "Newly added",
+            "originallyAvailableAt:desc" to "Newest release",
+            "audienceRating:desc" to "Top rated",
+        )
+    }
+}
+
+/** The channel [step] places away. With two or more favourites on the list, only those are visited. */
+fun neighbourChannel(current: String?, channels: List<LiveChannel>, favourites: Set<String>, step: Int): LiveChannel? {
+    val at = channels.indexOfFirst { it.id == current }
+    if (channels.size < 2 || at < 0) return null
+    val onlyFavourites = channels.count { it.id in favourites } > 1
+    var i = at
+    repeat(channels.size) {
+        i = (i + step + channels.size) % channels.size
+        if (i != at && (!onlyFavourites || channels[i].id in favourites)) return channels[i]
+    }
+    return null
 }
 
 fun formatDuration(ms: Long?): String {

@@ -1,0 +1,213 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		85D958DABF91B44FFB6FACCC /* App.swift */ = {isa = PBXBuildFile; fileRef = DA98C79EFE0A500650C011F4 /* App.swift */; };
+		3B55ABDDBEF4BCF1CD6C8912 /* Browse.swift */ = {isa = PBXBuildFile; fileRef = 61A06CB1FF1FA7E41C616BB3 /* Browse.swift */; };
+		3BDF070C5A6D2B287C7D4A8D /* Closures.swift */ = {isa = PBXBuildFile; fileRef = 11A10E8A89104B79B7824FE7 /* Closures.swift */; };
+		00B3677F2FCB2076CDFE82D3 /* Detail.swift */ = {isa = PBXBuildFile; fileRef = BC5F4C037291E4B2DAEA1FEF /* Detail.swift */; };
+		5A769D67DF8FA6D8B1AF6F71 /* DownloadManager.swift */ = {isa = PBXBuildFile; fileRef = A2AF08AA34518AAD89DBC603 /* DownloadManager.swift */; };
+		A6A6FFB35AE9E1957C8F41F9 /* Home.swift */ = {isa = PBXBuildFile; fileRef = 001BBABDCB9A7BC56FFE0D63 /* Home.swift */; };
+		0740C59E1800A11B3022D33A /* LiveTV.swift */ = {isa = PBXBuildFile; fileRef = 1DBF1962C18B34D7DC21DE6F /* LiveTV.swift */; };
+		EE1D18F233A18F8FE7380174 /* Models.swift */ = {isa = PBXBuildFile; fileRef = 5A9357E796B1FEE3F2E57DD5 /* Models.swift */; };
+		A64B25F4E3971890E061EB6B /* Net.swift */ = {isa = PBXBuildFile; fileRef = 3B6945D3B2DC2A0B3E52C736 /* Net.swift */; };
+		82BC3A8B6E11D6F284451869 /* Player.swift */ = {isa = PBXBuildFile; fileRef = 68A93ACCA63D14732F84E905 /* Player.swift */; };
+		A26D492169882C412AB51D38 /* PlexAPI.swift */ = {isa = PBXBuildFile; fileRef = E4FA0E40EBB88D9C6AD49F02 /* PlexAPI.swift */; };
+		DE6B83718D31F5E687964A61 /* SignIn.swift */ = {isa = PBXBuildFile; fileRef = E06F440EC0D616053AF78A0A /* SignIn.swift */; };
+		68FCE822F4D0701893E3EE1B /* Support.swift */ = {isa = PBXBuildFile; fileRef = 22787F0D51A708A5937B36E0 /* Support.swift */; };
+		92BD27EEFD8E8B17905318D6 /* Assets.xcassets */ = {isa = PBXBuildFile; fileRef = 60FA72A05281DB7609019B18 /* Assets.xcassets */; };
+		699429B822B7925A0E56BF42 /* LaunchScreen.storyboard */ = {isa = PBXBuildFile; fileRef = 9C5214AA5FFE060DCC7AAF28 /* LaunchScreen.storyboard */; };
+		DA98C79EFE0A500650C011F4 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		61A06CB1FF1FA7E41C616BB3 /* Browse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Browse.swift; sourceTree = "<group>"; };
+		11A10E8A89104B79B7824FE7 /* Closures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Closures.swift; sourceTree = "<group>"; };
+		BC5F4C037291E4B2DAEA1FEF /* Detail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Detail.swift; sourceTree = "<group>"; };
+		A2AF08AA34518AAD89DBC603 /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadManager.swift; sourceTree = "<group>"; };
+		001BBABDCB9A7BC56FFE0D63 /* Home.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Home.swift; sourceTree = "<group>"; };
+		1DBF1962C18B34D7DC21DE6F /* LiveTV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTV.swift; sourceTree = "<group>"; };
+		5A9357E796B1FEE3F2E57DD5 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		3B6945D3B2DC2A0B3E52C736 /* Net.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Net.swift; sourceTree = "<group>"; };
+		68A93ACCA63D14732F84E905 /* Player.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Player.swift; sourceTree = "<group>"; };
+		E4FA0E40EBB88D9C6AD49F02 /* PlexAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexAPI.swift; sourceTree = "<group>"; };
+		E06F440EC0D616053AF78A0A /* SignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignIn.swift; sourceTree = "<group>"; };
+		22787F0D51A708A5937B36E0 /* Support.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Support.swift; sourceTree = "<group>"; };
+		60FA72A05281DB7609019B18 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		9C5214AA5FFE060DCC7AAF28 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		78CBAB868CBF85EDD71196C6 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		D2A57DC1D883FD21FB995169 /* PlexFlix12.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PlexFlix12.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B19911C44BD755AB4F173858 = {
+			isa = PBXGroup;
+			children = (
+				CA452AC6DB53E1C10D6D7F5F,
+				3936A56E033FE156B0D38F79,
+			);
+			
+			sourceTree = "<group>";
+		};
+		3936A56E033FE156B0D38F79 = {
+			isa = PBXGroup;
+			children = (
+				D2A57DC1D883FD21FB995169,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		CA452AC6DB53E1C10D6D7F5F = {
+			isa = PBXGroup;
+			children = (
+				DA98C79EFE0A500650C011F4,
+				61A06CB1FF1FA7E41C616BB3,
+				11A10E8A89104B79B7824FE7,
+				BC5F4C037291E4B2DAEA1FEF,
+				A2AF08AA34518AAD89DBC603,
+				001BBABDCB9A7BC56FFE0D63,
+				1DBF1962C18B34D7DC21DE6F,
+				5A9357E796B1FEE3F2E57DD5,
+				3B6945D3B2DC2A0B3E52C736,
+				68A93ACCA63D14732F84E905,
+				E4FA0E40EBB88D9C6AD49F02,
+				E06F440EC0D616053AF78A0A,
+				22787F0D51A708A5937B36E0,
+				60FA72A05281DB7609019B18,
+				9C5214AA5FFE060DCC7AAF28,
+				78CBAB868CBF85EDD71196C6,
+			);
+			path = PlexFlix12;
+			sourceTree = "<group>";
+		};
+		5DBC98DCC983A70728BD082D = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				85D958DABF91B44FFB6FACCC /* App.swift */,
+				3B55ABDDBEF4BCF1CD6C8912 /* Browse.swift */,
+				3BDF070C5A6D2B287C7D4A8D /* Closures.swift */,
+				00B3677F2FCB2076CDFE82D3 /* Detail.swift */,
+				5A769D67DF8FA6D8B1AF6F71 /* DownloadManager.swift */,
+				A6A6FFB35AE9E1957C8F41F9 /* Home.swift */,
+				0740C59E1800A11B3022D33A /* LiveTV.swift */,
+				EE1D18F233A18F8FE7380174 /* Models.swift */,
+				A64B25F4E3971890E061EB6B /* Net.swift */,
+				82BC3A8B6E11D6F284451869 /* Player.swift */,
+				A26D492169882C412AB51D38 /* PlexAPI.swift */,
+				DE6B83718D31F5E687964A61 /* SignIn.swift */,
+				68FCE822F4D0701893E3EE1B /* Support.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		800618943025315F869E4E1F = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E1E1D3D40573127E9EE0480C = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				92BD27EEFD8E8B17905318D6 /* Assets.xcassets */,
+				699429B822B7925A0E56BF42 /* LaunchScreen.storyboard */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		42AEFBAE01D2DFD981F7DA7D = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DD5B959833E219C36151D647;
+			buildPhases = (5DBC98DCC983A70728BD082D, 800618943025315F869E4E1F, E1E1D3D40573127E9EE0480C, );
+			buildRules = ();
+			dependencies = ();
+			name = PlexFlix12;
+			productName = PlexFlix12;
+			productReference = D2A57DC1D883FD21FB995169;
+			productType = "com.apple.product-type.application";
+		};
+		4DC844ABCCFC0D132D087C1C = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1500; };
+			buildConfigurationList = 2CA666E9AB7FD185F98B8152;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base, );
+			mainGroup = B19911C44BD755AB4F173858;
+			productRefGroup = 3936A56E033FE156B0D38F79;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (42AEFBAE01D2DFD981F7DA7D, );
+		};
+		F76F2F5070883F96D43CA7E8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 12.2;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				GCC_OPTIMIZATION_LEVEL = 0;
+			};
+			name = Debug;
+		};
+		2A343E603A2D64755C73B150 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PlexFlix12/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = app.marquee.plexclient.ios12;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				UPDATE_REPO = "Fudgeamin99/PlexFlix";
+			};
+			name = Debug;
+		};
+		4E275D5B35DE93CBAFEFB34F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 12.2;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		3C5975784EB8C8C214FAC427 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = PlexFlix12/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = app.marquee.plexclient.ios12;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				UPDATE_REPO = "Fudgeamin99/PlexFlix";
+			};
+			name = Release;
+		};
+		2CA666E9AB7FD185F98B8152 = {isa = XCConfigurationList; buildConfigurations = (F76F2F5070883F96D43CA7E8, 4E275D5B35DE93CBAFEFB34F, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		DD5B959833E219C36151D647 = {isa = XCConfigurationList; buildConfigurations = (2A343E603A2D64755C73B150, 3C5975784EB8C8C214FAC427, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+	};
+	rootObject = 4DC844ABCCFC0D132D087C1C;
+}

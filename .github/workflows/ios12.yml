@@ -1,0 +1,64 @@
+name: iOS 12 app (.ipa)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios12/**"
+      - ".github/workflows/ios12.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the build number
+        run: echo "BUILD=${{ github.run_number }}" >> "$GITHUB_ENV"
+
+      - name: Build (unsigned)
+        working-directory: ios12
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild \
+            -project PlexFlix12.xcodeproj \
+            -target PlexFlix12 \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            UPDATE_REPO="${{ github.repository }}" \
+            CURRENT_PROJECT_VERSION=$BUILD MARKETING_VERSION=1.0.$BUILD \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Release-iphoneos/PlexFlix12.app
+
+      - name: Package .ipa
+        working-directory: ios12
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/PlexFlix12.app Payload/
+          zip -qry PlexFlix-iOS12.ipa Payload
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "ios12-$BUILD" --latest=false ios12/PlexFlix-iOS12.ipa \
+            --target "${{ github.sha }}" \
+            --title "PlexFlix for iOS 12 · build $BUILD" \
+            --notes "For iPhones and iPads on iOS 12.2 to 12.5.8. Install PlexFlix-iOS12.ipa with Sideloadly using your Apple ID. Your sign-in is kept when you install over an older build."
+
+      - name: Show compile errors
+        if: failure()
+        working-directory: ios12
+        run: |
+          errors=$(grep -E "error:" build.log | sort -u | head -60 || true)
+          [ -n "$errors" ] || errors="$(tail -40 build.log)"
+          printf '%s\n' "$errors"
+          msg=$(printf '%s\n' "$errors" | sed -e 's/%/%25/g' | awk 'BEGIN{ORS="%0A"} {print}')
+          echo "::error title=iOS 12 build failed::${msg}"

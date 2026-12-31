@@ -6,7 +6,7 @@ import MediaPlayer
 
 @MainActor
 final class PlayerModel: ObservableObject {
-    enum Panel { case none, audioSubs, quality, episodes, channels }
+    enum Panel { case none, audioSubs, quality, episodes, channels, captions }
 
     struct Quality: Identifiable, Equatable {
         let id: String
@@ -66,12 +66,32 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var liveChannel: LiveChannel?
     @Published private(set) var channels: [LiveChannel] = []
 
+    /// True when the picture is enlarged to fill the screen, cropping the edges.
+    @Published private(set) var zoomed = UserDefaults.standard.bool(forKey: "zoomToFill")
+    @Published private(set) var preview: UIImage?
+    @Published private(set) var isScrubbing = false
+    @Published private(set) var lastChannel: LiveChannel?
+    @Published private(set) var captions: [AVMediaSelectionOption] = []
+    @Published private(set) var subtitleHits: [SubtitleHit] = []
+    @Published private(set) var subtitleNote: String?
+
+    private var starting = false          // opening a stream, up to its first jump to the resume point
+    private var startPaused = false
+    private var seekID = 0
+    private var seekTarget: Double?       // where a jump is heading, until it is known to have worked
+    private var tuneID = 0
+    private var tuned: LiveChannel?
+    private var flickTask: Task<Void, Never>?
+    private var previewWanted = -1
+    private var previewLoading = false
+    private var previewCache: [Int: UIImage] = [:]
+
+    var serverID: String? { api?.conn.machineID }
     private var api: PlexServer?
     private var localFile: URL?
     private var session = UUID().uuidString
     private var isTranscode = false
     private var forceTranscode = false
-    private var isScrubbing = false
     private var intro: (start: Double, end: Double)?
     private var credits: Double?
     private var lastReport = Date.distantPast
@@ -84,14 +104,13 @@ final class PlayerModel: ObservableObject {
     private var liveSessionPath: String?
     private var liveDirectKey: String?
     private var triedDirect = false
-    private var liveTask: Task<Void, Never>?
 
     var isLive: Bool { liveChannel != nil }
 
     init() {
         player.allowsExternalPlayback = true
         playerLayer.player = player
-        playerLayer.videoGravity = .resizeAspect
+        playerLayer.videoGravity = zoomed ? .resizeAspectFill : .resizeAspect
         if pipSupported, let c = AVPictureInPictureController(playerLayer: playerLayer) {
             let d = PiPDelegate()
             d.model = self
@@ -121,7 +140,7 @@ final class PlayerModel: ObservableObject {
     }
 
     var subtitle: String? {
-        if let ch = liveChannel { return ch.now.map { "\($0.title) · \($0.timeRange)" } }
+        if let ch = liveChannel { return ch.airing(at: Date()).map { "\($0.title) · \($0.timeRange)" } }
         guard let item else { return nil }
         if item.type == "episode" { return "\(item.episodeLabel) · \(item.title)" }
         return item.year.map { String($0) }
@@ -165,30 +184,99 @@ final class PlayerModel: ObservableObject {
 
     // MARK: Live TV
 
-    func tune(_ ch: LiveChannel) async {
+    func tune(_ ch: LiveChannel, retry: Bool = true) async {
         closePanel()
-        await endLiveSession()
+        flickTask?.cancel()
+        tuneID += 1
+        let id = tuneID
+        if let t = tuned, t.id != ch.id { lastChannel = t }
+        tuned = ch
         liveChannel = ch
+        captions = []
         error = nil
         isBuffering = true
         badge = "LIVE"
+        await endLiveSession()
+        guard id == tuneID, !stopped else { return }
         triedDirect = false
         session = UUID().uuidString
+        let s = session
         guard let api else { error = "Not connected to a server."; return }
         do {
-            let t = try await api.tune(ch, session: session)
-            guard !stopped, liveChannel?.id == ch.id else { return }
+            let t = try await api.tune(ch, session: s)
+            guard !stopped, id == tuneID else {
+                await api.endLive(sessionPath: t.sessionPath, session: s)   // changed channel or closed while tuning
+                return
+            }
             liveSessionPath = t.sessionPath
             liveDirectKey = t.partKey
-            guard let url = api.liveStreamURL(sessionPath: t.sessionPath, session: session) else {
+            guard let url = api.liveStreamURL(sessionPath: t.sessionPath, session: s) else {
                 throw LiveError.tuneFailed
             }
             isTranscode = true
             play(url: url, start: 0)
         } catch {
+            guard id == tuneID, !stopped else { return }
+            if retry, case LiveError.busy = error {
+                // The server may still be letting go of the last channel.
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if id == tuneID, !stopped { await tune(ch, retry: false) }
+                return
+            }
             self.error = error.localizedDescription
             isBuffering = false
         }
+    }
+
+    /// Moves up or down the channel list. The name changes at once; the tuner follows when the flicking stops.
+    func flick(by step: Int) {
+        guard isLive, let next = Favourites.neighbour(of: liveChannel?.id, in: channels,
+                                                      favourites: Favourites.shared.ids(serverID), step: step) else { return }
+        tuneID += 1        // a channel still being tuned is no longer wanted
+        liveChannel = next
+        captions = []
+        error = nil
+        player.pause()
+        isBuffering = true
+        poke()
+        flickTask?.cancel()
+        flickTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard let self, !Task.isCancelled, !self.stopped else { return }
+            Task { await self.tune(next) }   // separate, because tuning cancels this waiting task
+        }
+    }
+
+    func tuneLast() {
+        guard let last = lastChannel else { return }
+        Task { await tune(last) }
+    }
+
+    /// Reloads the guide, which may be from hours ago.
+    private func refreshChannels() {
+        guard let api else { return }
+        Task { [weak self] in
+            guard let fresh = try? await api.liveChannels(), !fresh.isEmpty, let self, !self.stopped else { return }
+            self.channels = fresh
+            if let same = fresh.first(where: { $0.id == self.liveChannel?.id }) { self.liveChannel = same }
+        }
+    }
+
+    // MARK: Captions inside a live stream
+
+    private var captionGroup: AVMediaSelectionGroup? {
+        guard isLive, let it = player.currentItem, it.status == .readyToPlay else { return nil }
+        return it.asset.mediaSelectionGroup(forMediaCharacteristic: .legible)
+    }
+
+    var selectedCaption: AVMediaSelectionOption? {
+        guard let g = captionGroup else { return nil }
+        return player.currentItem?.currentMediaSelection.selectedMediaOption(in: g)
+    }
+
+    func selectCaption(_ o: AVMediaSelectionOption?) {
+        if let g = captionGroup { player.currentItem?.select(o, in: g) }
+        closePanel()
     }
 
     private func endLiveSession() async {
@@ -202,6 +290,11 @@ final class PlayerModel: ObservableObject {
         endSession()
         error = nil
         isBuffering = true
+        preview = nil
+        previewCache = [:]
+        previewWanted = -1
+        subtitleHits = []
+        subtitleNote = nil
         showSkipIntro = false
         showNextUp = false
         intro = nil
@@ -228,8 +321,9 @@ final class PlayerModel: ObservableObject {
         startStream(at: start)
     }
 
-    private func startStream(at start: Double) {
+    private func startStream(at start: Double, paused: Bool = false) {
         guard let item else { return }
+        startPaused = paused
         session = UUID().uuidString
         let url: URL
         if let local = localFile {
@@ -297,6 +391,9 @@ final class PlayerModel: ObservableObject {
             Task { @MainActor in model.didReachEnd() }
         }
         scrubTime = start
+        starting = true
+        seekID += 1        // forget any jump in the previous stream
+        seekTarget = nil
         player.replaceCurrentItem(with: playerItem)
     }
 
@@ -309,22 +406,31 @@ final class PlayerModel: ObservableObject {
                 play(url: u, start: 0)
                 return
             }
+            if !isLive, seekTarget != nil { return reopen(after: seekID) }   // the jump broke the stream
             error = message ?? "Playback failed."
         case .readyToPlay:
+            guard starting else { return }   // only the first time: later on this would jump back to the start point
             if let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
             if start > 3 {
                 player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
                             toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                     guard let model = self else { return }
-                    Task { @MainActor in model.player.play() }
+                    Task { @MainActor in model.begun() }
                 }
             } else {
-                player.play()
+                begun()
             }
             poke()
         default:
             break
         }
+    }
+
+    private func begun() {
+        guard !stopped else { return }
+        starting = false
+        if !startPaused { player.play() }
+        startPaused = false
     }
 
     /// Stats refresh on their own 1-second timer (not the playback clock), and ask the server every 3 seconds.
@@ -460,6 +566,9 @@ final class PlayerModel: ObservableObject {
             }
             return
         }
+        // While a jump is loading, the player still reports the old time.
+        if starting { return }
+        if let target = seekTarget, !isNear(secs, target) { return }
         if !isScrubbing { scrubTime = secs }
 
         if let intro {
@@ -486,27 +595,152 @@ final class PlayerModel: ObservableObject {
     }
 
     func seek(by delta: Double) {
-        let upper = duration > 0 ? duration : .greatestFiniteMagnitude
-        let t = min(max(scrubTime + delta, 0), upper)
-        scrubTime = t
-        player.seek(to: CMTime(seconds: t, preferredTimescale: 600))
+        jump(to: scrubTime + delta)
         flash(delta < 0 ? -1 : 1)
         poke()
     }
 
     func scrubbing(_ editing: Bool) {
         isScrubbing = editing
-        if !editing {
-            player.seek(to: CMTime(seconds: scrubTime, preferredTimescale: 600),
-                        toleranceBefore: .zero, toleranceAfter: .zero)
-        }
+        if editing { updatePreview() } else { jump(to: scrubTime) }
         poke()
+    }
+
+    /// Goes to a time, checks it really got there, and reopens the stream at that time if it didn't.
+    private func jump(to t: Double) {
+        let target = min(max(t, 0), duration > 2 ? duration - 2 : .greatestFiniteMagnitude)
+        scrubTime = target
+        seekID += 1
+        seekTarget = target
+        let id = seekID
+        let near = CMTime(seconds: 1, preferredTimescale: 600)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: near, toleranceAfter: near) { [weak self] finished in
+            guard let model = self else { return }
+            Task { @MainActor in
+                guard id == model.seekID else { return }   // a newer jump replaced this one
+                guard finished else { return model.reopen(after: id) }
+                // Make sure it stays there rather than springing back.
+                await model.check(id, after: 1)
+                await model.check(id, after: 3)
+                if id == model.seekID { model.seekTarget = nil }
+            }
+        }
+        Task { [weak self] in
+            // The server never sent that part of the video.
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            await self?.check(id, after: 0)
+        }
+    }
+
+    private func isNear(_ secs: Double, _ target: Double) -> Bool { secs > target - 4 && secs < target + 8 }
+
+    private func check(_ id: Int, after seconds: UInt64) async {
+        try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+        guard id == seekID, let target = seekTarget, !stopped else { return }
+        if !isNear(player.currentTime().seconds, target) { reopen(after: id) }
+    }
+
+    private func reopen(after id: Int) {
+        guard id == seekID, let target = seekTarget, !stopped else { return }
+        guard localFile == nil else {
+            seekTarget = nil
+            return
+        }
+        let paused = player.timeControlStatus == .paused
+        if isTranscode, let api {
+            let s = session
+            Task { try? await api.stopTranscode(session: s) }
+        }
+        startStream(at: target, paused: paused)
+    }
+
+    // MARK: Preview pictures while dragging
+
+    private var previewPart: PlexPart? {
+        guard let p = item?.Media?.first?.Part?.first, p.indexes?.isEmpty == false else { return nil }
+        return p
+    }
+
+    /// One request at a time, always for the newest position, so fast dragging doesn't queue up old pictures.
+    func updatePreview() {
+        guard isScrubbing, let api, let part = previewPart else { return }
+        let ms = Int(scrubTime / 5) * 5000   // pictures are a few seconds apart anyway
+        guard ms != previewWanted || preview == nil else { return }
+        previewWanted = ms
+        if let hit = previewCache[ms] { preview = hit; return }
+        guard !previewLoading, let u = api.previewURL(part, ms: ms) else { return }
+        previewLoading = true
+        Task { [weak self] in
+            let reply = try? await URLSession.shared.data(from: u)
+            guard let self else { return }
+            self.previewLoading = false
+            var image: UIImage?
+            if let (d, r) = reply, (r as? HTTPURLResponse)?.statusCode == 200 { image = UIImage(data: d) }
+            guard let image, part.id == self.previewPart?.id else { return }
+            if self.previewCache.count > 60 { self.previewCache = [:] }
+            self.previewCache[ms] = image
+            self.preview = image
+            if self.previewWanted != ms {
+                self.previewWanted = -1
+                self.updatePreview()
+            }
+        }
+    }
+
+    // MARK: Zoom
+
+    /// Spreading two fingers fills the screen (cropping the edges); pinching shows the whole picture again.
+    func setZoomed(_ on: Bool) {
+        guard on != zoomed else { return }
+        zoomed = on
+        playerLayer.videoGravity = on ? .resizeAspectFill : .resizeAspect
+        UserDefaults.standard.set(on, forKey: "zoomToFill")
+    }
+
+    // MARK: Online subtitles
+
+    func searchSubtitles() async {
+        guard let api, let item, localFile == nil else { return }
+        subtitleHits = []
+        subtitleNote = "Searching…"
+        do {
+            let hits = try await api.findSubtitles(item.ratingKey, language: Locale.current.languageCode ?? "en")
+            guard self.item?.ratingKey == item.ratingKey else { return }
+            subtitleHits = Array(hits.prefix(20))
+            subtitleNote = hits.isEmpty ? "No subtitles were found online for this title." : nil
+        } catch {
+            subtitleNote = "Couldn't search: \(error.localizedDescription) Only the server's owner can add subtitles."
+        }
+    }
+
+    /// Asks the server to fetch a subtitle, waits for it to appear, then turns it on.
+    func addSubtitle(_ hit: SubtitleHit) async {
+        guard let api, let item else { return }
+        let before = Set(subtitleStreams.map { $0.id })
+        subtitleHits = []
+        subtitleNote = "Adding…"
+        do {
+            try await api.addSubtitle(item.ratingKey, hit)
+            for _ in 0..<10 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !stopped, self.item?.ratingKey == item.ratingKey else { return }
+                let fresh = try? await api.metadata(item.ratingKey, markers: true)
+                let subs = fresh?.Media?.first?.Part?.first?.Stream?.filter { $0.streamType == 3 } ?? []
+                if let new = subs.first(where: { !before.contains($0.id) }) {
+                    subtitleNote = nil
+                    await selectSubtitle(new.id)
+                    return
+                }
+            }
+            subtitleNote = "The server hasn't added that subtitle yet. Try again in a minute, or pick another."
+        } catch {
+            subtitleNote = error.localizedDescription
+        }
     }
 
     func skipIntro() {
         guard let intro else { return }
-        scrubTime = intro.end
-        player.seek(to: CMTime(seconds: intro.end, preferredTimescale: 600))
+        jump(to: intro.end)
         showSkipIntro = false
     }
 
@@ -521,6 +755,7 @@ final class PlayerModel: ObservableObject {
 
     func open(_ p: Panel) {
         panel = p
+        if p == .channels { refreshChannels() }
         poke()
     }
 
@@ -531,6 +766,7 @@ final class PlayerModel: ObservableObject {
 
     /// Shows the controls and restarts the 4-second auto-hide timer.
     func poke() {
+        if isLive { captions = captionGroup?.options ?? [] }
         if !controlsVisible { withAnimation(.easeOut(duration: 0.2)) { controlsVisible = true } }
         hideTask?.cancel()
         hideTask = Task { [weak self] in
@@ -613,7 +849,7 @@ final class PlayerModel: ObservableObject {
 
     private func report(_ state: String) {
         guard let api, let item else { return }
-        let secs = player.currentTime().seconds
+        let secs = seekTarget ?? (starting ? scrubTime : player.currentTime().seconds)
         guard secs.isFinite, secs > 0 else { return }
         let ms = Int(secs * 1000)
         let total = Int(duration * 1000)
@@ -711,6 +947,7 @@ final class PlayerModel: ObservableObject {
             Task { await api.endLive(sessionPath: path, session: s) }
         }
         hideTask?.cancel()
+        flickTask?.cancel()
         statsTask?.cancel()
         if let o = timeObserver { player.removeTimeObserver(o) }
         timeObserver = nil
@@ -881,6 +1118,8 @@ struct PlayerScreen: View {
                 tapZone(10)
             }
             .ignoresSafeArea()
+            .simultaneousGesture(pinch)
+            .simultaneousGesture(channelSwipe)
 
             seekFlashes
 
@@ -988,6 +1227,21 @@ struct PlayerScreen: View {
 
     // MARK: Pieces
 
+    private var pinch: some Gesture {
+        MagnificationGesture().onEnded { scale in
+            if scale > 1.12 { model.setZoomed(true) } else if scale < 0.88 { model.setZoomed(false) }
+        }
+    }
+
+    /// Live TV: swipe left for the next channel, right for the one before.
+    private var channelSwipe: some Gesture {
+        DragGesture(minimumDistance: 40).onEnded { g in
+            let x = g.translation.width
+            guard model.isLive, abs(x) > 70, abs(x) > abs(g.translation.height) * 1.5 else { return }
+            model.flick(by: x < 0 ? 1 : -1)
+        }
+    }
+
     private func tapZone(_ delta: Double) -> some View {
         Color.clear
             .contentShape(Rectangle())
@@ -1020,6 +1274,8 @@ struct PlayerScreen: View {
             Color.black.opacity(0.45)
                 .ignoresSafeArea()
                 .onTapGesture { model.hideControls() }
+                .simultaneousGesture(pinch)
+                .simultaneousGesture(channelSwipe)
 
             if !model.showStats {
             HStack {
@@ -1101,7 +1357,7 @@ struct PlayerScreen: View {
 
     private var centerButtons: some View {
         HStack(spacing: 64) {
-            if !model.isLive { backButton }
+            if !model.isLive { backButton } else if model.channels.count > 1 { channelButton("CH −", "Previous channel", -1) }
             Button { model.togglePlay() } label: {
                 Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 36))
@@ -1110,8 +1366,15 @@ struct PlayerScreen: View {
                     .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 1))
             }
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
-            if !model.isLive { forwardButton }
+            if !model.isLive { forwardButton } else if model.channels.count > 1 { channelButton("CH +", "Next channel", 1) }
         }
+    }
+
+    private func channelButton(_ title: String, _ label: String, _ step: Int) -> some View {
+        Button { model.flick(by: step) } label: {
+            Text(title).font(.headline).frame(minWidth: 64, minHeight: 56).contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
     }
 
     private var backButton: some View {
@@ -1134,16 +1397,44 @@ struct PlayerScreen: View {
             Slider(value: $model.scrubTime, in: 0...max(model.duration, 1),
                    onEditingChanged: { model.scrubbing($0) })
                 .tint(.brand)
+                .onChange(of: model.scrubTime) { _ in model.updatePreview() }
+                .overlay(
+                    GeometryReader { g in
+                        if model.isScrubbing, let image = model.preview {
+                            let x = g.size.width * CGFloat(model.scrubTime / max(model.duration, 1))
+                            VStack(spacing: 4) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 176, height: 99)
+                                    .background(Color.black)
+                                    .cornerRadius(6)
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.5), lineWidth: 1))
+                                Text(timeString(model.scrubTime)).font(.footnote.weight(.bold).monospacedDigit())
+                            }
+                            .position(x: min(max(x, 60), g.size.width - 60), y: -68)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                )
             Text("-" + timeString(max(model.duration - model.scrubTime, 0))).font(.caption.monospacedDigit())
         }
     }
 
     private var liveBar: some View {
         HStack(spacing: 12) {
-            if let now = model.liveChannel?.now {
+            if let now = model.liveChannel?.airing(at: Date()) {
                 ProgressBarView(fraction: now.progress(at: Date())).frame(maxWidth: 260)
             }
             Spacer()
+            if !model.captions.isEmpty {
+                barButton("Subtitles", icon: "captions.bubble") { model.open(.captions) }
+                    .frame(maxWidth: 160)
+            }
+            if model.lastChannel != nil {
+                barButton("Last channel", icon: "arrow.uturn.backward") { model.tuneLast() }
+                    .frame(maxWidth: 180)
+            }
             barButton("Channels", icon: "list.bullet.rectangle") { model.open(.channels) }
                 .frame(maxWidth: 180)
         }
@@ -1241,6 +1532,7 @@ struct PlayerScreen: View {
                         case .quality: qualityList
                         case .episodes: episodeList
                         case .channels: channelList
+                        case .captions: captionList
                         case .none: EmptyView()
                         }
                     }
@@ -1259,6 +1551,7 @@ struct PlayerScreen: View {
         case .quality: return "Quality"
         case .episodes: return model.item.map { "Season \($0.parentIndex ?? 1)" } ?? "Episodes"
         case .channels: return "Channels"
+        case .captions: return "Subtitles"
         case .none: return ""
         }
     }
@@ -1283,6 +1576,24 @@ struct PlayerScreen: View {
             optionRow(s.label, selected: s.id == model.selectedSubtitle) {
                 Task { await model.selectSubtitle(s.id) }
             }
+        }
+        if !model.isLocal {
+            sectionHeader("More subtitles")
+            optionRow("Find subtitles online…", selected: false) { Task { await model.searchSubtitles() } }
+            if let note = model.subtitleNote {
+                Text(note).font(.footnote).foregroundColor(.secondary).padding(.vertical, 8)
+            }
+            ForEach(model.subtitleHits) { h in
+                optionRow(h.label, selected: false) { Task { await model.addSubtitle(h) } }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var captionList: some View {
+        optionRow("Off", selected: model.selectedCaption == nil) { model.selectCaption(nil) }
+        ForEach(model.captions, id: \.self) { o in
+            optionRow(o.displayName, selected: o == model.selectedCaption) { model.selectCaption(o) }
         }
     }
 
@@ -1326,6 +1637,7 @@ struct PlayerScreen: View {
     @ViewBuilder
     private var channelList: some View {
         ForEach(model.channels) { ch in
+            HStack(spacing: 0) {
             Button {
                 Task { await model.tune(ch) }
             } label: {
@@ -1339,7 +1651,7 @@ struct PlayerScreen: View {
                             .font(.subheadline.weight(ch.id == model.liveChannel?.id ? .bold : .regular))
                             .foregroundColor(ch.id == model.liveChannel?.id ? .brand : .white)
                             .lineLimit(1)
-                        if let now = ch.now {
+                        if let now = ch.airing(at: Date()) {
                             Text(now.title).font(.caption).foregroundColor(.secondary).lineLimit(1)
                         }
                     }
@@ -1347,6 +1659,8 @@ struct PlayerScreen: View {
                 }
                 .padding(.vertical, 6)
                 .contentShape(Rectangle())
+            }
+            FavouriteButton(channel: ch, server: model.serverID)
             }
         }
     }

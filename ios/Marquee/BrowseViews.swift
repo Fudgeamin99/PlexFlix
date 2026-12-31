@@ -65,9 +65,54 @@ struct LibraryGridView: View {
     @State private var items: [PlexItem] = []
     @State private var total = Int.max
     @State private var loading = false
+    @State private var query = LibraryQuery()
+    @State private var genres: [Genre] = []
+    @State private var loadID = 0
+
+    /// Sort, genre and unwatched, above the posters.
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Picker("Sort by", selection: $query.sort) {
+                    ForEach(LibraryQuery.sorts, id: \.key) { s in Text(s.label).tag(s.key) }
+                }
+            } label: {
+                chip((LibraryQuery.sorts.first { $0.key == query.sort }?.label ?? "Sort") + " ▾", on: false)
+            }
+            if !genres.isEmpty {
+                Menu {
+                    Picker("Genre", selection: $query.genre) {
+                        Text("All genres").tag(String?.none)
+                        ForEach(genres) { g in Text(g.title).tag(String?.some(g.id)) }
+                    }
+                } label: {
+                    chip((genres.first { $0.id == query.genre }?.title ?? "Genre") + " ▾", on: query.genre != nil)
+                }
+            }
+            Button { query.unwatched.toggle() } label: { chip("Unwatched", on: query.unwatched) }
+                .accessibilityAddTraits(query.unwatched ? .isSelected : [])
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private func chip(_ title: String, on: Bool) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .foregroundColor(on ? .black : .white)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .background(Capsule().fill(on ? Color.white : Color(white: 0.16)))
+    }
 
     var body: some View {
         ScrollView {
+            filterBar
+            if items.isEmpty && !loading && total == 0 {
+                Text("Nothing matches these filters.").foregroundColor(.secondary).padding(.top, 60)
+            }
             LazyVGrid(columns: posterColumns, spacing: 16) {
                 ForEach(items) { item in
                     NavigationLink(destination: DetailView(ratingKey: item.ratingKey)) {
@@ -84,13 +129,22 @@ struct LibraryGridView: View {
         }
         .navigationTitle(section.title)
         .task { if items.isEmpty { await more() } }
+        .task { if genres.isEmpty { genres = (try? await app.api?.genres(section)) ?? [] } }
+        .onChange(of: query) { _ in
+            loadID += 1
+            loading = false
+            items = []
+            total = Int.max
+            Task { await more() }
+        }
     }
 
     private func more() async {
         guard !loading, items.count < total, let api = app.api else { return }
         loading = true
-        defer { loading = false }
-        if let page = try? await api.sectionItems(section.key, start: items.count, size: 60) {
+        let id = loadID
+        defer { if id == loadID { loading = false } }
+        if let page = try? await api.sectionItems(section, query, start: items.count, size: 60), id == loadID {
             items += page.items
             total = page.items.isEmpty ? items.count : page.total
         }

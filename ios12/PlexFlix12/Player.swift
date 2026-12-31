@@ -109,6 +109,71 @@ final class EpisodePanel: UIView, UITableViewDataSource, UITableViewDelegate {
     }
 }
 
+/// The channel list that slides over the right side of live TV, with what's on now.
+final class ChannelPanel: UIView, UITableViewDataSource, UITableViewDelegate {
+    private let table = UITableView(frame: .zero, style: .plain)
+    private var channels: [LiveChannel]
+    private let playing: String?
+    var onPick: ((LiveChannel) -> Void)?
+    var onClose: (() -> Void)?
+
+    init(channels: [LiveChannel], playing: LiveChannel?) {
+        self.channels = channels
+        self.playing = playing?.id
+        super.init(frame: .zero)
+        backgroundColor = UIColor(white: 0.06, alpha: 0.96)
+        let close = iconButton(Icon.close, label: "Close channels") { [weak self] in self?.onClose?() }
+        let header = stack(.horizontal, 12, [makeLabel("Channels", 18, .bold), UIView(), close], align: .center)
+        header.isLayoutMarginsRelativeArrangement = true
+        header.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 8)
+        table.backgroundColor = .clear
+        table.separatorColor = UIColor(white: 0.2, alpha: 1)
+        table.rowHeight = UITableView.automaticDimension
+        table.estimatedRowHeight = 86
+        table.tableFooterView = UIView()
+        table.dataSource = self
+        table.delegate = self
+        table.register(MediaRowCell.self, forCellReuseIdentifier: "row")
+        fill(with: stack(.vertical, 0, [header, table]), safeArea: true)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func update(_ c: [LiveChannel]) {
+        channels = c
+        table.reloadData()
+    }
+
+    func scrollToPlaying() {
+        table.reloadData()
+        table.layoutIfNeeded()
+        guard let row = channels.firstIndex(where: { $0.id == playing }) else { return }
+        table.scrollToRow(at: IndexPath(row: row, section: 0), at: .top, animated: false)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { channels.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
+        guard let c = cell as? MediaRowCell else { return cell }
+        let ch = channels[indexPath.row], on = ch.id == playing, show = ch.airing(at: Date())
+        c.backgroundColor = on ? UIColor(white: 0.18, alpha: 1) : .clear
+        c.art.show(ch.thumb, 240, 136)
+        c.line.fraction = show?.progress(at: Date())
+        c.title.text = ch.name
+        c.subtitle.text = [on ? "Watching" : nil, show.map { "\($0.title) · \($0.timeRange)" }].compactMap { $0 }.joined(separator: "\n")
+        c.subtitle.textColor = on ? .brand : .dim
+        c.summary.isHidden = true
+        c.button.isHidden = true
+        return c
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        let ch = channels[indexPath.row]
+        if ch.id == playing { onClose?() } else { onPick?(ch) }
+    }
+}
+
 /// "Next episode" with its picture and title, shown near the end of an episode.
 final class NextCard: TapButton {
     private let art = ArtView(corner: 5)
@@ -144,6 +209,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private var item: PlexItem?
     private var localFile: URL?
     private var channel: LiveChannel?
+    private var channels: [LiveChannel]
+    private var flickTimer: Timer?
     private var episodes: [PlexItem] = []
     private var quality = Quality.all[0]
     private var session = UUID().uuidString
@@ -194,7 +261,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private let nextButton = makeButton("Next episode", background: .clear)
     private let skipButton = makeButton("Skip intro", background: UIColor(white: 0.15, alpha: 0.9))
     private let nextCard = NextCard(frame: .zero)
-    private var panel: EpisodePanel?
+    private var panel: UIView?
     private var panelBackdrop: UIView?
     private let spinner = UIActivityIndicatorView(style: .whiteLarge)
     private let errorView = StatusView()
@@ -207,6 +274,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     init(request: PlayRequest) {
         self.request = request
+        channels = request.channels
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -289,8 +357,15 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             b.titleLabel?.font = .systemFont(ofSize: 22, weight: .bold)
             b.size(76, 60)
         }
-        back.isHidden = request.live != nil
-        forward.isHidden = request.live != nil
+        if request.live != nil {
+            // Live TV can't skip, so these change the channel instead.
+            for (b, title, label, step) in [(back, "CH −", "Previous channel", -1), (forward, "CH +", "Next channel", 1)] {
+                b.setTitle(title, for: .normal)
+                b.accessibilityLabel = label
+                b.onTap = { [weak self] in self?.flick(by: step) }
+                b.isHidden = channels.count < 2
+            }
+        }
         playButton.onTap = { [weak self] in self?.togglePlay() }
         let middle = stack(.horizontal, 28, [back, playButton, forward], align: .center)
 
@@ -520,7 +595,24 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     // MARK: Live TV
 
-    private func tune(_ ch: LiveChannel) {
+    /// Moves up or down the channel list. The name changes at once; the tuner follows when the flicking stops.
+    private func flick(by step: Int) {
+        guard isLive, channels.count > 1, let i = channels.firstIndex(where: { $0.id == channel?.id }) else { return }
+        let next = channels[(i + step + channels.count) % channels.count]
+        loadID += 1        // a channel still being tuned is no longer wanted
+        channel = next
+        clearError()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        spinner.startAnimating()
+        updateText()
+        poke()
+        flickTimer?.invalidate()
+        flickTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: false) { [weak self] _ in self?.tune(next) }
+    }
+
+    private func tune(_ ch: LiveChannel, retry: Bool = true) {
+        flickTimer?.invalidate()
         loadID += 1
         let id = loadID
         player.pause()
@@ -551,8 +643,13 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
                     self.isTranscode = true
                     self.play(u, at: 0)
                 case .failure(let e):
-                    guard let self = self, id == self.loadID else { return }
-                    self.show(error: e.localizedDescription)
+                    guard let self = self, id == self.loadID, !self.closed else { return }
+                    guard retry, case LiveError.busy = e else { return self.show(error: e.localizedDescription) }
+                    // The server may still be letting go of the last channel.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                        guard let self = self, id == self.loadID, !self.closed else { return }
+                        self.tune(ch, retry: false)
+                    }
                 }
             }
         }
@@ -568,18 +665,19 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     private func updateText() {
         if let ch = channel {
-            titleLabel.text = (ch.number.isEmpty ? "" : ch.number + "  ") + ch.title
-            subtitleLabel.text = ch.now.map { "\($0.title) · \($0.timeRange)" }
+            titleLabel.text = ch.name
+            subtitleLabel.text = ch.airing(at: Date()).map { "\($0.title) · \($0.timeRange)" }
         } else if let it = item {
             titleLabel.text = it.displayTitle
             subtitleLabel.text = it.type == "episode" ? "\(it.episodeLabel) · \(it.title)" : it.year.map { String($0) }
         }
         timeRow.isHidden = isLive
-        tracksButton.isHidden = isLive || localFile != nil || streams(2).count + streams(3).count == 0
+        tracksButton.setTitle(isLive ? "Subtitles" : "Audio & Subtitles", for: .normal)
+        tracksButton.isHidden = isLive ? captions == nil : localFile != nil || streams(2).count + streams(3).count == 0
         qualityButton.isHidden = isLive || localFile != nil
         qualityButton.setTitle("Quality: \(quality.short)", for: .normal)
         listButton.setTitle(isLive ? "Channels" : "Episodes", for: .normal)
-        listButton.isHidden = isLive ? request.channels.count < 2 : episodes.isEmpty
+        listButton.isHidden = isLive ? channels.count < 2 : episodes.isEmpty
         nextButton.isHidden = nextEpisode == nil
         slider.maximumValue = Float(max(duration, 1))
         endLabel.text = timeString(duration)
@@ -687,6 +785,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     /// Shows the controls and hides them again after 4 seconds of playing.
     private func poke() {
+        if isLive { updateText() }   // the programme may have changed, or captions turned up
         setControls(visible: true)
         hideTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
             guard let self = self, self.player.timeControlStatus == .playing, !self.scrubbing, self.presentedViewController == nil else { return }
@@ -774,6 +873,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     /// Dragging up or down changes brightness on the left half of the screen and volume on the right half.
     private func dragged(_ g: UIPanGestureRecognizer) {
         let move = g.translation(in: view)
+        if g.state == .ended, isLive, abs(move.x) > 70, abs(move.x) > abs(move.y) {
+            return flick(by: move.x < 0 ? 1 : -1)
+        }
         guard g.state == .changed, abs(move.y) > abs(move.x) else { return }
         g.setTranslation(.zero, in: view)
         let step = -move.y / max(view.bounds.height * 0.7, 1)
@@ -813,7 +915,22 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         })
     }
 
+    /// Captions inside the live stream itself, if the broadcast has any this device can show.
+    private var captions: AVMediaSelectionGroup? {
+        guard let it = player.currentItem, it.status == .readyToPlay,
+              let g = it.asset.mediaSelectionGroup(forMediaCharacteristic: .legible), !g.options.isEmpty else { return nil }
+        return g
+    }
+
+    private func showCaptions() {
+        guard let it = player.currentItem, let group = captions else { return }
+        let on = it.currentMediaSelection.selectedMediaOption(in: group)
+        menu("Subtitles", from: tracksButton, [Choice(title: "Off", checked: on == nil) { it.select(nil, in: group) }]
+            + group.options.map { o in Choice(title: o.displayName, checked: o == on) { it.select(o, in: group) } })
+    }
+
     private func showTracks() {
+        if isLive { return showCaptions() }
         let audio = streams(2), subs = streams(3)
         let currentAudio = audio.first { $0.selected == true }?.id ?? audio.first?.id
         let currentSub = subs.first { $0.selected == true }?.id
@@ -853,21 +970,45 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     private func showList() {
         if isLive {
-            menu("Channels", from: listButton, request.channels.map { ch in
-                Choice(title: (ch.number.isEmpty ? "" : ch.number + "  ") + ch.title, checked: ch.id == channel?.id) { [weak self] in self?.tune(ch) }
-            })
+            showChannels()
         } else {
             showEpisodes()
+        }
+    }
+
+    private func showChannels() {
+        guard panel == nil else { return }
+        let p = ChannelPanel(channels: channels, playing: channel)
+        let close = { [weak self] in
+            self?.closePanel()
+            self?.poke()
+        }
+        p.onClose = close
+        p.onPick = { [weak self] ch in
+            self?.closePanel()
+            self?.tune(ch)
+            self?.poke()
+        }
+        slideIn(p, onClose: close)
+        p.scrollToPlaying()
+        // Refresh the guide, which may be from hours ago.
+        api?.liveChannels { [weak self, weak p] result in
+            guard let self = self, let fresh = result.value, !fresh.isEmpty else { return }
+            self.channels = fresh
+            if let same = fresh.first(where: { $0.id == self.channel?.id }) { self.channel = same }
+            p?.update(fresh)
+            self.updateText()
         }
     }
 
     private func showEpisodes() {
         guard panel == nil else { return }
         let p = EpisodePanel(episodes: episodes, playing: item)
-        p.onClose = { [weak self] in
+        let close = { [weak self] in
             self?.closePanel()
             self?.poke()
         }
+        p.onClose = close
         p.onPick = { [weak self] ep in self?.playEpisode(ep) }
         p.seasonButton.onTap = { [weak self, weak p] in
             guard let self = self, let p = p else { return }
@@ -875,9 +1016,14 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
                 Choice(title: EpisodePanel.title(s), checked: p.isShowing(s)) { [weak p] in p?.show(season: s) }
             })
         }
-        // Tapping the video beside the list closes it.
+        slideIn(p, onClose: close)
+        p.show(season: item?.parentIndex)   // now that it has a size, scroll to the current episode
+    }
+
+    /// Puts a panel over the right side of the video. Tapping the video beside it closes it.
+    private func slideIn(_ p: UIView, onClose: @escaping () -> Void) {
         let backdrop = UIView()
-        backdrop.addGestureRecognizer(TapGesture { [weak p] _ in p?.onClose?() })
+        backdrop.addGestureRecognizer(TapGesture { _ in onClose() })
         view.fill(with: backdrop)
         p.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(p)
@@ -894,7 +1040,6 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         panelBackdrop = backdrop
         setControls(visible: false)
         view.layoutIfNeeded()
-        p.show(season: item?.parentIndex)   // now that it has a size, scroll to the current episode
     }
 
     private func closePanel() {
@@ -998,7 +1143,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         stateObservation = nil
         statusObservation = nil
         itemObservers.removeAll()
-        [hideTimer, statsTimer, hudTimer].forEach { $0?.invalidate() }
+        [hideTimer, statsTimer, hudTimer, flickTimer].forEach { $0?.invalidate() }
         player.replaceCurrentItem(with: nil)
         UIScreen.main.brightness = startBrightness
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }

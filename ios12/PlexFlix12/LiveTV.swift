@@ -31,6 +31,13 @@ struct LiveChannel: Hashable {
     let thumb: String?
     var now: Airing?
     var next: Airing?
+
+    var name: String { (number.isEmpty ? "" : number + "  ") + title }
+
+    /// What is on at this moment, even if the guide was loaded a while ago.
+    func airing(at date: Date) -> Airing? {
+        [now, next].compactMap { $0 }.first { $0.begins <= date && $0.ends > date }
+    }
 }
 
 enum LiveError: LocalizedError {

@@ -30,6 +30,110 @@ func timeString(_ seconds: Double) -> String {
     return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
 }
 
+/// The episode list that slides over the right side of the video, with a picture for each episode.
+final class EpisodePanel: UIView, UITableViewDataSource, UITableViewDelegate {
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let episodes: [PlexItem]
+    private let playing: String?
+    private var season: Int?
+    let seasonButton = makeButton(nil, background: .card)
+    var onPick: ((PlexItem) -> Void)?
+    var onClose: (() -> Void)?
+
+    var seasons: [Int] { Array(Set(episodes.compactMap { $0.parentIndex })).sorted() }
+    private var visible: [PlexItem] { episodes.filter { $0.parentIndex == season } }
+
+    init(episodes: [PlexItem], playing: PlexItem?) {
+        self.episodes = episodes
+        self.playing = playing?.ratingKey
+        season = playing?.parentIndex
+        super.init(frame: .zero)
+        backgroundColor = UIColor(white: 0.06, alpha: 0.96)
+
+        let close = iconButton(Icon.close, label: "Close episodes") { [weak self] in self?.onClose?() }
+        seasonButton.size(nil, 40)
+        let header = stack(.horizontal, 12, [seasonButton, UIView(), close], align: .center)
+        header.isLayoutMarginsRelativeArrangement = true
+        header.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 8)
+        table.backgroundColor = .clear
+        table.separatorColor = UIColor(white: 0.2, alpha: 1)
+        table.rowHeight = UITableView.automaticDimension
+        table.estimatedRowHeight = 130
+        table.tableFooterView = UIView()
+        table.dataSource = self
+        table.delegate = self
+        table.register(MediaRowCell.self, forCellReuseIdentifier: "row")
+        fill(with: stack(.vertical, 0, [header, table]), safeArea: true)
+        show(season: season)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    static func title(_ season: Int?) -> String { season == 0 ? "Specials" : "Season \(season ?? 1)" }
+
+    func isShowing(_ s: Int) -> Bool { s == season }
+
+    func show(season s: Int?) {
+        season = s
+        seasonButton.setTitle(Self.title(s) + (seasons.count > 1 ? "  ▾" : ""), for: .normal)
+        seasonButton.isEnabled = seasons.count > 1
+        table.reloadData()
+        table.layoutIfNeeded()
+        guard !visible.isEmpty else { return }
+        let row = visible.firstIndex { $0.ratingKey == playing } ?? 0
+        table.scrollToRow(at: IndexPath(row: row, section: 0), at: .top, animated: false)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { visible.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
+        guard let c = cell as? MediaRowCell else { return cell }
+        let ep = visible[indexPath.row], on = ep.ratingKey == playing
+        c.backgroundColor = on ? UIColor(white: 0.18, alpha: 1) : .clear
+        c.art.show(ep.thumb, 260, 146)
+        c.line.fraction = on ? nil : ep.progressFraction
+        c.title.text = "\(ep.index ?? 0). \(ep.title)"
+        c.subtitle.text = [on ? "Now playing" : "", formatDuration(ep.duration), !on && ep.isWatched ? "Watched" : ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        c.subtitle.textColor = on ? .brand : .dim
+        c.summary.text = ep.summary
+        c.summary.isHidden = (ep.summary ?? "").isEmpty
+        c.button.isHidden = true
+        return c
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        let ep = visible[indexPath.row]
+        if ep.ratingKey == playing { onClose?() } else { onPick?(ep) }
+    }
+}
+
+/// "Next episode" with its picture and title, shown near the end of an episode.
+final class NextCard: TapButton {
+    private let art = ArtView(corner: 5)
+    private let name = makeLabel(nil, 15, .semibold, lines: 2)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(white: 0.12, alpha: 0.95)
+        layer.cornerRadius = 10
+        art.size(128, 72)
+        let row = stack(.horizontal, 12, [art, stack(.vertical, 3, [makeLabel("Next episode", 12, .bold, .dim), name])], align: .center)
+        row.isUserInteractionEnabled = false
+        fill(with: row, inset: UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 14))
+        size(310, nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func show(_ ep: PlexItem) {
+        art.show(ep.thumb, 260, 146)
+        name.text = "\(ep.index ?? 0). \(ep.title)"
+        accessibilityLabel = "Next episode, \(ep.title)"
+    }
+}
+
 final class PlayerViewController: UIViewController, AVPictureInPictureControllerDelegate {
     /// The player on screen or in the mini player.
     private(set) static var current: PlayerViewController?
@@ -85,6 +189,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private let listButton = makeButton("Episodes", background: .clear)
     private let nextButton = makeButton("Next episode", background: .clear)
     private let skipButton = makeButton("Skip intro", background: UIColor(white: 0.15, alpha: 0.9))
+    private let nextCard = NextCard(frame: .zero)
+    private var panel: EpisodePanel?
+    private var panelBackdrop: UIView?
     private let spinner = UIActivityIndicatorView(style: .whiteLarge)
     private let errorView = StatusView()
     private let hud = makeLabel(nil, 16, .semibold)
@@ -226,6 +333,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         skipButton.size(nil, 44)
         skipButton.isHidden = true
         view.addSubview(skipButton)
+        nextCard.isHidden = true
+        nextCard.onTap = { [weak self] in self?.playNext() }
+        view.addSubview(nextCard)
         hud.isHidden = true
         hud.textAlignment = .center
         hud.backgroundColor = UIColor(white: 0, alpha: 0.7)
@@ -242,6 +352,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         NSLayoutConstraint.activate([
             skipButton.trailingAnchor.constraint(equalTo: vg.trailingAnchor, constant: -20),
             skipButton.bottomAnchor.constraint(equalTo: vg.bottomAnchor, constant: -104),
+            nextCard.trailingAnchor.constraint(equalTo: vg.trailingAnchor, constant: -20),
+            nextCard.bottomAnchor.constraint(equalTo: vg.bottomAnchor, constant: -104),
             hud.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             hud.topAnchor.constraint(equalTo: vg.topAnchor, constant: 64),
             stats.leadingAnchor.constraint(equalTo: vg.leadingAnchor, constant: 16),
@@ -262,6 +374,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     private func load(_ base: PlexItem, resumeAt: Double?) {
         endSession()
+        closePanel()
+        nextCard.isHidden = true
         loadID += 1
         let id = loadID
         clearError()
@@ -488,10 +602,14 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         let nearEnd = credits.map { secs >= $0 } ?? (duration > 60 && secs > duration - 30)
         if let i = intro, secs >= i.start, secs < i.end - 1 {
             showSkip("Skip intro") { [weak self] in self?.jump(to: i.end) }
-        } else if nearEnd, nextEpisode != nil {
-            showSkip("Next episode") { [weak self] in self?.playNext() }
         } else {
             skipButton.isHidden = true
+        }
+        if nearEnd, let next = nextEpisode {
+            if nextCard.isHidden { nextCard.show(next) }
+            nextCard.isHidden = false
+        } else {
+            nextCard.isHidden = true
         }
         if due {
             lastReport = Date()
@@ -654,11 +772,51 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
                 Choice(title: (ch.number.isEmpty ? "" : ch.number + "  ") + ch.title, checked: ch.id == channel?.id) { [weak self] in self?.tune(ch) }
             })
         } else {
-            let season = item?.parentIndex
-            menu("Episodes", from: listButton, episodes.filter { $0.parentIndex == season }.map { ep in
-                Choice(title: "\(ep.index ?? 0). \(ep.title)", checked: ep.ratingKey == item?.ratingKey) { [weak self] in self?.playEpisode(ep) }
+            showEpisodes()
+        }
+    }
+
+    private func showEpisodes() {
+        guard panel == nil else { return }
+        let p = EpisodePanel(episodes: episodes, playing: item)
+        p.onClose = { [weak self] in
+            self?.closePanel()
+            self?.poke()
+        }
+        p.onPick = { [weak self] ep in self?.playEpisode(ep) }
+        p.seasonButton.onTap = { [weak self, weak p] in
+            guard let self = self, let p = p else { return }
+            self.menu("Season", from: p.seasonButton, p.seasons.map { s in
+                Choice(title: EpisodePanel.title(s), checked: p.isShowing(s)) { [weak p] in p?.show(season: s) }
             })
         }
+        // Tapping the video beside the list closes it.
+        let backdrop = UIView()
+        backdrop.addGestureRecognizer(TapGesture { [weak p] _ in p?.onClose?() })
+        view.fill(with: backdrop)
+        p.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(p)
+        let width = p.widthAnchor.constraint(equalToConstant: 440)
+        width.priority = UILayoutPriority(900)
+        NSLayoutConstraint.activate([
+            p.topAnchor.constraint(equalTo: view.topAnchor),
+            p.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            p.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            p.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -40),
+            width,
+        ])
+        panel = p
+        panelBackdrop = backdrop
+        setControls(visible: false)
+        view.layoutIfNeeded()
+        p.show(season: item?.parentIndex)   // now that it has a size, scroll to the current episode
+    }
+
+    private func closePanel() {
+        panel?.removeFromSuperview()
+        panelBackdrop?.removeFromSuperview()
+        panel = nil
+        panelBackdrop = nil
     }
 
     private func playEpisode(_ ep: PlexItem) {

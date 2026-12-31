@@ -160,6 +160,10 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private var lastReport = Date.distantPast
     private var serverInfo: [String: String] = [:]
     private var scrubbing = false
+    private var starting = false          // opening a stream, up to its first jump to the resume point
+    private var startPaused = false
+    private var seekID = 0
+    private var seekTarget: Double?       // where a jump is heading, until it is known to have worked
     private var closed = false
 
     // Player
@@ -219,7 +223,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         Self.current = self
         view.backgroundColor = .black
         video.playerLayer.player = player
-        video.playerLayer.videoGravity = .resizeAspect
+        video.playerLayer.videoGravity = UserDefaults.standard.bool(forKey: "zoomToFill") ? .resizeAspectFill : .resizeAspect
         view.fill(with: video)
         view.addSubview(volumeView)
         buildControls()
@@ -250,13 +254,18 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         }
         tap.require(toFail: double)
         let drag = PanGesture { [weak self] g in self?.dragged(g) }
-        [tap, double, drag].forEach { video.addGestureRecognizer($0) }
+        drag.maximumNumberOfTouches = 1   // two fingers are for zooming
+        let pinch = PinchGesture { [weak self] g in self?.pinched(g) }
+        [tap, double, drag, pinch].forEach { video.addGestureRecognizer($0) }
         // While the controls show they cover the video, so they get the same tap and drag.
         let controls = self.controls
         controls.backgroundColor = UIColor(white: 0, alpha: 0.45)
         controls.isUserInteractionEnabled = true
         controls.addGestureRecognizer(TapGesture { [weak self] _ in self?.toggleControls() })
-        controls.addGestureRecognizer(PanGesture { [weak self] g in self?.dragged(g) })
+        let controlsDrag = PanGesture { [weak self] g in self?.dragged(g) }
+        controlsDrag.maximumNumberOfTouches = 1
+        controls.addGestureRecognizer(controlsDrag)
+        controls.addGestureRecognizer(PinchGesture { [weak self] g in self?.pinched(g) })
         view.fill(with: controls)
 
         let close = iconButton(Icon.close, label: "Close player") { [weak self] in self?.close() }
@@ -291,11 +300,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         slider.onScrub = { [weak self] value, dragging in
             guard let self = self else { return }
             self.scrubbing = dragging
-            self.position = Double(value)
-            self.nowLabel.text = timeString(self.position)
-            if !dragging {
-                self.player.seek(to: CMTime(seconds: self.position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-            }
+            self.nowLabel.text = timeString(Double(value))
+            if !dragging { self.jump(to: Double(value)) }
             self.poke()
         }
         timeRow = stack(.horizontal, 10, [nowLabel, slider, endLabel], align: .center)
@@ -413,9 +419,10 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         startStream(at: at)
     }
 
-    private func startStream(at: Double) {
+    private func startStream(at: Double, paused: Bool = false) {
         guard let item = item else { return }
         clearError()
+        startPaused = paused
         session = UUID().uuidString
         serverInfo = [:]
         if let local = localFile {
@@ -458,6 +465,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         itemObservers.removeAll()
         itemObservers.on(.AVPlayerItemDidPlayToEndTime, object: it) { [weak self] in self?.reachedEnd() }
         position = at
+        starting = true
+        seekID += 1        // forget any jump in the previous stream
+        seekTarget = nil
         spinner.startAnimating()
         player.replaceCurrentItem(with: it)
     }
@@ -475,24 +485,37 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
                 freeTranscoder()
                 forceTranscode = true
                 forceVideo = true
-                return startStream(at: at)
+                return startStream(at: position, paused: startPaused)   // it may have failed after a jump, so not `at`
             }
             show(error: it.error?.localizedDescription ?? "Playback failed.")
         case .readyToPlay:
             let d = it.duration.seconds
             if d.isFinite, d > 0 { duration = d }
+            guard starting else { return }   // only the first time: later on this would jump back to the start point
             if at > 3 {
+                let id = seekID
                 player.seek(to: CMTime(seconds: at, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                    DispatchQueue.main.async { if self?.closed == false { self?.player.play() } }
+                    DispatchQueue.main.async {
+                        guard let self = self, !self.closed, it === self.player.currentItem else { return }
+                        self.starting = false
+                        if id == self.seekID { self.position = at }
+                        self.begun()
+                    }
                 }
             } else {
-                player.play()
+                starting = false
+                begun()
             }
             updateText()
             poke()
         default:
             break
         }
+    }
+
+    private func begun() {
+        if startPaused { stateChanged() } else { player.play() }
+        startPaused = false
     }
 
     // MARK: Live TV
@@ -594,6 +617,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             }
             return
         }
+        // While a jump is loading, the player still reports the old time.
+        if starting { return }
+        if let target = seekTarget, !isNear(secs, target) { return }
         if !scrubbing {
             position = secs
             slider.value = Float(secs)
@@ -675,8 +701,67 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     }
 
     private func jump(to t: Double) {
-        position = min(max(t, 0), duration > 0 ? duration : .greatestFiniteMagnitude)
-        player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+        let target = min(max(t, 0), duration > 2 ? duration - 2 : .greatestFiniteMagnitude)
+        position = target
+        slider.value = Float(target)
+        nowLabel.text = timeString(target)
+        seekID += 1
+        seekTarget = target
+        let id = seekID
+        spinner.startAnimating()
+        let near = CMTime(seconds: 1, preferredTimescale: 600)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: near, toleranceAfter: near) { [weak self] finished in
+            DispatchQueue.main.async {
+                guard let self = self, id == self.seekID, !self.closed else { return }   // a newer jump replaced this one
+                guard finished else { return self.reopen(after: id) }
+                self.stateChanged()
+                // Make sure it stays there rather than springing back.
+                self.check(id, after: 1, last: false)
+                self.check(id, after: 4, last: true)
+            }
+        }
+        // The server never sent that part of the video.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+            guard let self = self, id == self.seekID, let goal = self.seekTarget,
+                  !self.isNear(self.player.currentTime().seconds, goal) else { return }
+            self.reopen(after: id)
+        }
+    }
+
+    private func isNear(_ secs: Double, _ target: Double) -> Bool { secs > target - 4 && secs < target + 8 }
+
+    private func check(_ id: Int, after delay: Double, last: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, id == self.seekID, let target = self.seekTarget, !self.closed else { return }
+            if !self.isNear(self.player.currentTime().seconds, target) {
+                self.reopen(after: id)
+            } else if last {
+                self.seekTarget = nil
+            }
+        }
+    }
+
+    /// The jump didn't work: opens a fresh stream at the chosen time instead.
+    private func reopen(after id: Int) {
+        guard id == seekID, let target = seekTarget, !closed else { return }
+        guard localFile == nil else {
+            seekTarget = nil
+            return stateChanged()
+        }
+        let paused = player.timeControlStatus == .paused
+        freeTranscoder()
+        startStream(at: target, paused: paused)
+    }
+
+    /// Spreading two fingers fills the screen (cropping the edges); pinching shows the whole picture again.
+    private func pinched(_ g: UIPinchGestureRecognizer) {
+        guard g.state == .changed, abs(g.scale - 1) > 0.12 else { return }
+        let fill = g.scale > 1
+        g.scale = 1
+        guard fill != (video.playerLayer.videoGravity == .resizeAspectFill) else { return }
+        video.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        UserDefaults.standard.set(fill, forKey: "zoomToFill")
+        flash(fill ? "Zoomed to fill" : "Whole picture")
     }
 
     private func seek(by delta: Double) {
@@ -880,7 +965,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     private func report(_ state: String) {
         guard let api = api, let it = item, !isLive, player.currentItem?.status == .readyToPlay else { return }
-        let secs = player.currentTime().seconds
+        let secs = seekTarget ?? (starting ? position : player.currentTime().seconds)
         guard secs.isFinite, secs > 0 else { return }
         api.timeline(ratingKey: it.ratingKey, state: state, timeMs: Int(secs * 1000), durationMs: Int(duration * 1000))
     }

@@ -65,6 +65,18 @@ final class PanGesture: UIPanGestureRecognizer {
     @objc private func fire() { onPan?(self) }
 }
 
+final class PinchGesture: UIPinchGestureRecognizer {
+    private var onPinch: ((UIPinchGestureRecognizer) -> Void)?
+
+    convenience init(onPinch: @escaping (UIPinchGestureRecognizer) -> Void) {
+        self.init(target: nil, action: nil)
+        self.onPinch = onPinch
+        addTarget(self, action: #selector(fire))
+    }
+
+    @objc private func fire() { onPinch?(self) }
+}
+
 final class RefreshControl: UIRefreshControl {
     var onRefresh: (() -> Void)?
 
@@ -89,6 +101,12 @@ final class ScrubSlider: UISlider {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Keeps the screen's own drag and tap gestures from interrupting a drag along the timeline.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is PanGesture || gestureRecognizer is TapGesture { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
 
     @objc private func moved() { onScrub?(value, true) }
     @objc private func released() { onScrub?(value, false) }

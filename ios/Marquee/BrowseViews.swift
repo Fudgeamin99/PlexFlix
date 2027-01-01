@@ -1,6 +1,6 @@
 import SwiftUI
 
-private let posterColumns = [GridItem(.adaptive(minimum: 110), spacing: 10)]
+let posterColumns = [GridItem(.adaptive(minimum: 110), spacing: 10)]
 
 struct SearchView: View {
     @EnvironmentObject var app: AppState

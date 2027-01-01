@@ -177,6 +177,8 @@ fun MainScreen(app: AppState) {
         if (r != null && r.build > Updates.currentBuild(app.appContext)) app.update = r
     }
 
+    val home = remember(app.server?.machineId) { HomeState() }
+
     val playing = app.nowPlaying
     if (playing != null) {
         PlayerScreen(playing, app) { app.nowPlaying = null }
@@ -192,7 +194,7 @@ fun MainScreen(app: AppState) {
         ) {
             TvRail(tab, select)
             TabContent(
-                app, tab, stack, nav, openMore,
+                app, tab, stack, nav, openMore, home,
                 Modifier
                     .weight(1f)
                     .fillMaxHeight(),
@@ -204,7 +206,7 @@ fun MainScreen(app: AppState) {
             bottomBar = { TabBar(tab, select) },
         ) { pad ->
             TabContent(
-                app, tab, stack, nav, openMore,
+                app, tab, stack, nav, openMore, home,
                 Modifier
                     .fillMaxSize()
                     .padding(pad),
@@ -220,6 +222,7 @@ private fun TabContent(
     stack: SnapshotStateList<Route>,
     nav: (Route) -> Unit,
     openMore: () -> Unit,
+    home: HomeState,
     modifier: Modifier,
 ) {
     Box(modifier) {
@@ -227,7 +230,7 @@ private fun TabContent(
             is Route.Detail -> DetailScreen(app, top.key, nav) { stack.removeAt(stack.lastIndex) }
             is Route.Library -> LibraryScreen(app, top.section, nav) { stack.removeAt(stack.lastIndex) }
             null -> when (tab) {
-                0 -> HomeScreen(app, nav, openMore)
+                0 -> HomeScreen(app, home, nav, openMore)
                 1 -> LiveTvScreen(app)
                 2 -> SearchScreen(app, nav)
                 3 -> DownloadsScreen(app)

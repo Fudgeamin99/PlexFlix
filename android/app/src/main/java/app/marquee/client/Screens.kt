@@ -522,11 +522,10 @@ fun ProfilesScreen(app: AppState) {
 // ---------- Home ----------
 
 @Composable
-fun HomeScreen(app: AppState, nav: (Route) -> Unit, openMore: () -> Unit = {}) {
+fun HomeScreen(app: AppState, home: HomeState, nav: (Route) -> Unit, openMore: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
-    var sections by remember { mutableStateOf<List<Section>>(emptyList()) }
-    var selected by remember { mutableStateOf<String?>(null) }
-    var hubs by remember { mutableStateOf<List<Hub>>(emptyList()) }
+    val selected = home.selected
+    val hubs = home.hubs
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
@@ -535,8 +534,8 @@ fun HomeScreen(app: AppState, nav: (Route) -> Unit, openMore: () -> Unit = {}) {
         val api = app.api ?: return
         loading = true
         try {
-            if (sections.isEmpty()) sections = api.sections()
-            hubs = api.homeHubs(selected)
+            if (home.sections.isEmpty()) home.sections = api.sections()
+            home.hubs = api.homeHubs(selected)
             error = null
         } catch (e: CancellationException) {
             throw e
@@ -553,7 +552,10 @@ fun HomeScreen(app: AppState, nav: (Route) -> Unit, openMore: () -> Unit = {}) {
         pool.firstOrNull { it.type == "movie" || it.type == "show" } ?: pool.firstOrNull()
     }
 
+    androidx.compose.foundation.layout.BoxWithConstraints {
+    val width = maxWidth.value.toInt()
     LazyColumn(
+        state = home.listState,
         contentPadding = PaddingValues(top = if (app.isTv) 24.dp else 0.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
@@ -613,9 +615,9 @@ fun HomeScreen(app: AppState, nav: (Route) -> Unit, openMore: () -> Unit = {}) {
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item { Chip("All", selected == null) { selected = null } }
-                items(sections.filter { it.type == "movie" || it.type == "show" }, key = { it.key }) { s ->
-                    Chip(s.title, selected == s.key) { selected = s.key }
+                item { Chip("All", selected == null) { home.select(null) } }
+                items(home.libraries, key = { it.key }) { s ->
+                    Chip(s.title, selected == s.key) { home.select(s.key) }
                 }
             }
         }
@@ -632,6 +634,20 @@ fun HomeScreen(app: AppState, nav: (Route) -> Unit, openMore: () -> Unit = {}) {
         }
         hero?.let { h -> item { if (app.isTv) TvHero(app, h, nav) else Hero(app, h, nav) } }
         items(hubs) { hub -> HubRow(app, hub, nav) }
+        // Below the usual rows: every library on All, or the whole of the chosen one.
+        if (hubs.isNotEmpty() || (!loading && error == null)) {
+            if (selected == null) {
+                items(home.libraries.filterNot { home.pager(it).isEmpty }, key = { "shelf-" + it.key }) { s ->
+                    LibraryShelf(app, home.pager(s), nav)
+                }
+            } else {
+                home.libraries.firstOrNull { it.key == selected }?.let { s ->
+                    val pager = home.pager(s)
+                    if (!pager.isEmpty) libraryGrid(app, pager, width, nav)
+                }
+            }
+        }
+    }
     }
 }
 

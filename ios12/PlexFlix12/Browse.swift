@@ -543,10 +543,16 @@ final class MoreViewController: UITableViewController {
         } else {
             update = Row(title: "Check for updates") { [weak self] in self?.checkForUpdates() }
         }
+        let swipes = PlayerViewController.levelSwipes
+        let player = Row(title: "Brightness and volume swipes", checked: swipes) { [weak self] in
+            PlayerViewController.levelSwipes = !swipes
+            self?.build()
+        }
         groups = [
             ("Libraries", nil, libraries),
             ("Profile", nil, [Row(title: "Switch profile", detail: app.profileName, arrow: true) { app.switchProfile() }]),
             ("Server", nil, servers),
+            ("Player", "Turn off if you keep changing them by accident.", [player]),
             ("App", note ?? "iOS 12 version, build \(Updates.currentBuild).", [update]),
             (nil, "PlexFlix · unofficial Plex client", [Row(title: "Sign out", color: .brand) { [weak self] in self?.confirmSignOut() }]),
         ]

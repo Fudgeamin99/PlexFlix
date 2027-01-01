@@ -272,7 +272,127 @@ final class NextCard: TapButton {
     }
 }
 
+/// Covers the whole player while it is locked, so touches reach nothing underneath. Holding the button unlocks it.
+final class LockView: UIView {
+    /// The round button, with a ring that fills while it is held.
+    private final class HoldButton: UIView {
+        private let ring = CAShapeLayer()
+        private var timer: Timer?
+        var onHold: ((Bool) -> Void)?
+        var onDone: (() -> Void)?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            let circle = UIView()
+            circle.backgroundColor = UIColor(white: 0, alpha: 0.6)
+            circle.layer.cornerRadius = 32
+            circle.size(64, 64)
+            let icon = UIImageView(image: Icon.lock)
+            icon.tintColor = .white
+            circle.center(icon)
+            let track = CAShapeLayer()
+            let path = UIBezierPath(arcCenter: CGPoint(x: 32, y: 32), radius: 30, startAngle: -.pi / 2, endAngle: .pi * 1.5, clockwise: true)
+            for (l, alpha) in [(track, CGFloat(0.25)), (ring, CGFloat(1))] {
+                l.path = path.cgPath
+                l.fillColor = UIColor.clear.cgColor
+                l.strokeColor = UIColor(white: 1, alpha: alpha).cgColor
+                l.lineWidth = 4
+                circle.layer.addSublayer(l)
+            }
+            ring.strokeEnd = 0
+            let label = makeLabel("Hold to unlock", 13, .semibold)
+            label.textAlignment = .center
+            label.backgroundColor = UIColor(white: 0, alpha: 0.6)
+            label.layer.cornerRadius = 6
+            label.clipsToBounds = true
+            label.size(124, 26)
+            let s = stack(.vertical, 8, [circle, label], align: .center)
+            s.isUserInteractionEnabled = false
+            fill(with: s, inset: UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12))
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            onHold?(true)
+            fillRing(to: 1, in: 0.8)
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: false) { [weak self] _ in
+                self?.fillRing(to: 0, in: 0)
+                self?.onDone?()
+            }
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            if let t = touches.first, !bounds.insetBy(dx: -20, dy: -20).contains(t.location(in: self)) { letGo() }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { letGo() }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { letGo() }
+
+        private func letGo() {
+            guard let t = timer, t.isValid else { return }
+            t.invalidate()
+            fillRing(to: 0, in: 0.15)
+            onHold?(false)
+        }
+
+        private func fillRing(to end: CGFloat, in seconds: Double) {
+            CATransaction.begin()
+            if seconds > 0 { CATransaction.setAnimationDuration(seconds) } else { CATransaction.setDisableActions(true) }
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))
+            ring.strokeEnd = end
+            CATransaction.commit()
+        }
+    }
+
+    private let button = HoldButton(frame: .zero)
+    private var timer: Timer?
+    var onUnlock: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: centerXAnchor),
+            button.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -24),
+        ])
+        button.onHold = { [weak self] down in self?.showButton(holding: down) }
+        button.onDone = { [weak self] in self?.onUnlock?() }
+        isAccessibilityElement = true
+        accessibilityLabel = "Screen locked"
+        accessibilityHint = "Unlocks the player"
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func accessibilityActivate() -> Bool {
+        onUnlock?()
+        return true
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { showButton() }
+
+    /// Shows the unlock button, and hides it again after 3 seconds unless a finger is holding it.
+    func showButton(holding: Bool = false) {
+        timer?.invalidate()
+        UIView.animate(withDuration: 0.2) { self.button.alpha = 1 }
+        guard !holding else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
+            UIView.animate(withDuration: 0.3) { self?.button.alpha = 0 }
+        }
+    }
+}
+
 final class PlayerViewController: UIViewController, AVPictureInPictureControllerDelegate {
+    /// Whether dragging up and down the video changes brightness and volume (More › Player).
+    static var levelSwipes: Bool {
+        get { UserDefaults.standard.object(forKey: "levelSwipes") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "levelSwipes") }
+    }
+
     /// The player on screen or in the mini player.
     private(set) static var current: PlayerViewController?
 
@@ -324,6 +444,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     // Controls
     private let controls = UIView()
+    private let lockView = LockView(frame: .zero)
+    private var locked = false
+    private var levelDrag = false         // this drag has gone far enough to change brightness or volume
     private let titleLabel = makeLabel(nil, 17, .bold)
     private let subtitleLabel = makeLabel(nil, 13, .regular, UIColor(white: 0.8, alpha: 1))
     private let badge = makeLabel(nil, 12, .semibold, UIColor(white: 0.8, alpha: 1))
@@ -414,6 +537,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
         let close = iconButton(Icon.close, label: "Close player") { [weak self] in self?.close() }
         let rotate = iconButton(Icon.rotate, label: "Rotate") { [weak self] in self?.rotate() }
+        let lock = iconButton(Icon.lock, label: "Lock the screen") { [weak self] in self?.lock() }
         let info = iconButton(Icon.info, label: "Playback info") { [weak self] in self?.toggleStats() }
         let mini = iconButton(Icon.miniPlayer, label: "Mini player") { [weak self] in self?.pip?.startPictureInPicture() }
         mini.isHidden = !AVPictureInPictureController.isPictureInPictureSupported()
@@ -423,7 +547,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         airPlay.size(44, 44)
         badge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let top = stack(.horizontal, 4, [close, stack(.vertical, 1, [titleLabel, subtitleLabel, badge]), info, rotate, mini, airPlay], align: .center)
+        let top = stack(.horizontal, 4, [close, stack(.vertical, 1, [titleLabel, subtitleLabel, badge]), lock, info, rotate, mini, airPlay], align: .center)
 
         let back = makeButton("−10", background: .clear) { [weak self] in self?.seek(by: -10) }
         let forward = makeButton("+10", background: .clear) { [weak self] in self?.seek(by: 10) }
@@ -525,6 +649,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             stats.leadingAnchor.constraint(equalTo: vg.leadingAnchor, constant: 16),
             stats.topAnchor.constraint(equalTo: vg.topAnchor, constant: 72),
         ])
+        lockView.isHidden = true
+        lockView.onUnlock = { [weak self] in self?.unlock() }
+        view.fill(with: lockView)
     }
 
     // MARK: Loading
@@ -813,12 +940,12 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             nowLabel.text = timeString(secs)
         }
         let nearEnd = credits.map { secs >= $0 } ?? (duration > 60 && secs > duration - 30)
-        if let i = intro, secs >= i.start, secs < i.end - 1 {
+        if !locked, let i = intro, secs >= i.start, secs < i.end - 1 {
             showSkip("Skip intro") { [weak self] in self?.jump(to: i.end) }
         } else {
             skipButton.isHidden = true
         }
-        if nearEnd, let next = nextEpisode {
+        if nearEnd, !locked, let next = nextEpisode {
             if nextCard.isHidden { nextCard.show(next) }
             nextCard.isHidden = false
         } else {
@@ -842,6 +969,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     }
 
     private func show(error: String) {
+        unlock()   // so the message can be closed
         spinner.stopAnimating()
         if errorView.superview == nil {
             view.center(errorView)
@@ -863,6 +991,23 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     // MARK: Controls
 
+    private func lock() {
+        locked = true
+        closePanel()
+        skipButton.isHidden = true
+        nextCard.isHidden = true
+        setControls(visible: false)
+        lockView.isHidden = false
+        lockView.showButton()
+    }
+
+    private func unlock() {
+        guard locked else { return }
+        locked = false
+        lockView.isHidden = true
+        poke()
+    }
+
     private func toggleControls() {
         if controls.alpha > 0 { setControls(visible: false) } else { poke() }
     }
@@ -875,6 +1020,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     /// Shows the controls and hides them again after 4 seconds of playing.
     private func poke() {
         if isLive { updateText() }   // the programme may have changed, or captions turned up
+        guard !locked else { return }
         setControls(visible: true)
         hideTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
             guard let self = self, self.player.timeControlStatus == .playing, !self.scrubbing, self.presentedViewController == nil else { return }
@@ -979,7 +1125,16 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         if g.state == .ended, isLive, abs(move.x) > 70, abs(move.x) > abs(move.y) {
             return flick(by: move.x < 0 ? 1 : -1)
         }
-        guard g.state == .changed, abs(move.y) > abs(move.x) else { return }
+        if g.state == .began { levelDrag = false }
+        guard Self.levelSwipes, g.state == .changed, abs(move.y) > abs(move.x) else { return }
+        if !levelDrag {
+            // A short brush, or a drag from the edge where the hands rest, is an accident.
+            let at = g.location(in: view)
+            let start = CGPoint(x: at.x - move.x, y: at.y - move.y)
+            guard abs(move.y) > 24, view.bounds.insetBy(dx: 40, dy: 32).contains(start) else { return }
+            levelDrag = true
+            return g.setTranslation(.zero, in: view)
+        }
         g.setTranslation(.zero, in: view)
         let step = -move.y / max(view.bounds.height * 0.7, 1)
         if g.location(in: view).x < view.bounds.midX {

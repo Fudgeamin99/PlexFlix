@@ -74,6 +74,18 @@ class AppState(context: Context) {
     var zoomToFill by mutableStateOf(prefs.getBoolean("zoomToFill", false))
         private set
 
+    /** Shows the brightness and volume bars in the player. */
+    var levelBars by mutableStateOf(prefs.getBoolean("levelBars", true))
+        private set
+
+    /** The player's screen lock is on, so the phone's volume buttons are ignored too. */
+    var playerLocked by mutableStateOf(false)
+
+    fun toggleLevelBars() {
+        levelBars = !levelBars
+        prefs.edit().putBoolean("levelBars", levelBars).apply()
+    }
+
     fun toggleFavourite(id: String) {
         val s = server?.machineId ?: return
         val now = favourites[s] ?: emptySet()

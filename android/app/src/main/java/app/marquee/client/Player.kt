@@ -8,6 +8,9 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -18,8 +21,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -87,6 +91,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -161,6 +170,9 @@ class PlaybackController(context: Context, private val app: AppState) {
     var scrubPos by mutableStateOf(0f); private set
     var controlsVisible by mutableStateOf(true); private set
     var panel by mutableStateOf(Panel.None); private set
+    var locked by mutableStateOf(false); private set          // the screen ignores touches
+    var unlockVisible by mutableStateOf(false); private set   // the "Hold to unlock" button is showing
+    private var unlockJob: Job? = null
     var quality by mutableStateOf(Quality.all[0]); private set
     var episodes by mutableStateOf<List<Item>>(emptyList()); private set
     var showSkipIntro by mutableStateOf(false); private set
@@ -834,6 +846,36 @@ class PlaybackController(context: Context, private val app: AppState) {
         controlsVisible = false
     }
 
+    // ---------- Screen lock ----------
+
+    fun lock() {
+        locked = true
+        app.playerLocked = true
+        panel = Panel.None
+        hideControls()
+        showUnlock()
+    }
+
+    fun unlock() {
+        if (!locked) return
+        locked = false
+        app.playerLocked = false
+        unlockJob?.cancel()
+        unlockVisible = false
+        poke()
+    }
+
+    /** Shows the unlock button, and hides it again after 3 seconds unless a finger is holding it. */
+    fun showUnlock(holding: Boolean = false) {
+        unlockJob?.cancel()
+        unlockVisible = true
+        if (holding) return
+        unlockJob = scope.launch {
+            delay(3000)
+            unlockVisible = false
+        }
+    }
+
     fun open(p: Panel) {
         panel = p
         if (p == Panel.Channels) refreshChannels()
@@ -847,6 +889,7 @@ class PlaybackController(context: Context, private val app: AppState) {
 
     /** Shows the controls and restarts the 4-second auto-hide timer. */
     fun poke() {
+        if (locked) return
         controlsVisible = true
         hideJob?.cancel()
         hideJob = scope.launch {
@@ -997,6 +1040,7 @@ class PlaybackController(context: Context, private val app: AppState) {
             app.scope.launch { a.endLive(path, s) }
         }
         stopped = true
+        app.playerLocked = false
         hideJob?.cancel()
         statsJob?.cancel()
         scope.cancel()
@@ -1064,6 +1108,7 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
 
     BackHandler {
         when {
+            ctl.locked -> ctl.showUnlock()
             ctl.panel != Panel.None -> ctl.closePanel()
             app.isTv && ctl.controlsVisible -> ctl.hideControls()
             else -> onClose()
@@ -1084,6 +1129,7 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
     val inPip = app.inPip
 
     LaunchedEffect(ctl.finished) { if (ctl.finished) onClose() }
+    LaunchedEffect(ctl.error) { if (ctl.error != null) ctl.unlock() }   // so the message can be closed
 
     Box(
         Modifier
@@ -1098,7 +1144,9 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
                     Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { ctl.togglePlay(); true }
                     Key.MediaFastForward -> { if (!ctl.isLive) ctl.seekBy(10_000); true }
                     Key.MediaRewind -> { if (!ctl.isLive) ctl.seekBy(-10_000); true }
-                    else -> if (!ctl.controlsVisible && ctl.panel == Panel.None) {
+                    else -> if (ctl.locked) {
+                        false
+                    } else if (!ctl.controlsVisible && ctl.panel == Panel.None) {
                         when (e.key) {
                             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { ctl.togglePlay(); true }
                             Key.DirectionLeft -> { if (!ctl.isLive) ctl.seekBy(-10_000) else ctl.poke(); true }
@@ -1118,6 +1166,7 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
             .pointerInput(ctl) {
                 awaitEachGesture {
                     val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val wasLocked = ctl.locked
                     var zoom = 1f
                     var fingers = 1
                     var end = first.position
@@ -1127,7 +1176,7 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
                         zoom *= e.calculateZoom()
                         e.changes.firstOrNull { it.id == first.id }?.let { end = it.position }
                     } while (e.changes.any { it.pressed })
-                    if (ctl.panel != Panel.None || app.inPip) return@awaitEachGesture
+                    if (wasLocked || ctl.locked || ctl.panel != Panel.None || app.inPip) return@awaitEachGesture
                     val move = end - first.position
                     if (fingers > 1) {
                         if (zoom > 1.12f) app.setZoom(true) else if (zoom < 0.88f) app.setZoom(false)
@@ -1197,11 +1246,13 @@ fun PlayerScreen(req: PlayRequest, app: AppState, onClose: () -> Unit) {
             Controls(ctl, app, playFocus, onClose) { activity?.let { enterMiniPlayer(it) } }
         }
 
-        ActionPills(ctl, Modifier.align(Alignment.BottomEnd))
+        if (!ctl.locked) ActionPills(ctl, Modifier.align(Alignment.BottomEnd))
 
         if (ctl.showStats && ctl.panel == Panel.None) StatsOverlay(ctl, Modifier.align(Alignment.TopStart))
 
         if (ctl.panel != Panel.None) SidePanel(app, ctl)
+
+        if (ctl.locked) LockOverlay(ctl)
 
         ctl.error?.let { e ->
             Column(
@@ -1276,21 +1327,122 @@ private fun StatsOverlay(ctl: PlaybackController, modifier: Modifier) {
     }
 }
 
-/** Netflix-style vertical level for brightness and volume: drag up or down on it. */
+private const val HOLD_TO_UNLOCK_MS = 800
+
+/** Covers the whole player while it is locked, so touches reach nothing underneath. Holding the button unlocks it. */
+@Composable
+private fun LockOverlay(ctl: PlaybackController) {
+    var holding by remember { mutableStateOf(false) }
+    val progress by animateFloatAsState(
+        if (holding) 1f else 0f,
+        tween(if (holding) HOLD_TO_UNLOCK_MS else 150, easing = LinearEasing),
+        label = "unlock",
+    )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .semantics {
+                contentDescription = "Screen locked"
+                onClick("Unlock") {
+                    ctl.unlock()
+                    true
+                }
+            }
+            .pointerInput(ctl) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    if (!holding) ctl.showUnlock()
+                }
+            },
+    ) {
+        AnimatedVisibility(
+            visible = ctl.unlockVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(bottom = 32.dp),
+        ) {
+            Column(
+                Modifier
+                    .semantics { role = Role.Button }
+                    .pointerInput(ctl) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            holding = true
+                            ctl.showUnlock(holding = true)
+                            // Null when the time runs out with the finger still on the button.
+                            val letGo = withTimeoutOrNull(HOLD_TO_UNLOCK_MS.toLong()) {
+                                var on = true
+                                while (on) {
+                                    val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                    on = c != null && c.pressed &&
+                                        c.position.x in 0f..size.width.toFloat() && c.position.y in 0f..size.height.toFloat()
+                                }
+                                true
+                            }
+                            holding = false
+                            if (letGo == null) ctl.unlock() else ctl.showUnlock()
+                        }
+                    }
+                    .padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(64.dp)
+                        .background(Color.Black.copy(alpha = 0.6f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxSize(),
+                        color = Color.White,
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                    )
+                    Icon(Icons.Filled.Lock, null, tint = Color.White, modifier = Modifier.size(26.dp))
+                }
+                Text(
+                    "Hold to unlock", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Netflix-style vertical level for brightness and volume: drag up or down on it. It moves from where it is rather than
+ * jumping to the finger, and only after a deliberate drag, so a tap or a brush against it changes nothing.
+ */
 @Composable
 private fun VerticalLevel(value: Float, icon: ImageVector, label: String, onChange: (Float) -> Unit) {
     val change by rememberUpdatedState(onChange)
+    val current by rememberUpdatedState(value)
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(
             Modifier
                 .width(44.dp)
                 .height(150.dp)
                 .pointerInput(Unit) {
-                    detectTapGestures { o -> change(1f - o.y / size.height) }
-                }
-                .pointerInput(Unit) {
-                    detectDragGestures(onDragStart = { o -> change(1f - o.y / size.height) }) { c, _ ->
-                        change(1f - c.position.y / size.height)
+                    val ignore = 12.dp.toPx()
+                    var from = 0f
+                    var moved = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            from = current
+                            moved = 0f
+                        },
+                    ) { c, dy ->
+                        c.consume()
+                        moved += dy
+                        val past = if (moved > 0) maxOf(moved - ignore, 0f) else minOf(moved + ignore, 0f)
+                        if (past != 0f) change(from - past / size.height)
                     }
                 },
             contentAlignment = Alignment.BottomCenter,
@@ -1328,7 +1480,7 @@ private fun Controls(
             .background(Color.Black.copy(alpha = 0.45f))
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { ctl.hideControls() },
     ) {
-        if (!app.isTv && !ctl.showStats) {
+        if (!app.isTv && !ctl.showStats && app.levelBars) {
             Row(
                 Modifier
                     .fillMaxSize()
@@ -1372,12 +1524,15 @@ private fun Controls(
                 }
                 IconButton(onClick = { ctl.toggleStats() }) { Icon(Icons.Filled.Info, "Stats for nerds", tint = Color.White) }
                 if (!app.isTv) {
+                    if (!ctl.portrait) LockButton(ctl)
                     IconButton(onClick = { ctl.togglePortrait() }) {
                         Icon(Icons.Filled.ScreenRotation, if (ctl.portrait) "Watch in landscape" else "Watch in portrait", tint = Color.White)
                     }
                     IconButton(onClick = onMiniPlayer) { Icon(Icons.Filled.PictureInPictureAlt, "Mini player", tint = Color.White) }
                 }
             }
+            // The top bar is full in portrait, so the lock goes just below it.
+            if (!app.isTv && ctl.portrait) Box(Modifier.align(Alignment.End)) { LockButton(ctl) }
 
             Spacer(Modifier.weight(1f))
 
@@ -1476,6 +1631,11 @@ private fun Controls(
             }
         }
     }
+}
+
+@Composable
+private fun LockButton(ctl: PlaybackController) {
+    IconButton(onClick = { ctl.lock() }) { Icon(Icons.Filled.Lock, "Lock the screen", tint = Color.White) }
 }
 
 @Composable

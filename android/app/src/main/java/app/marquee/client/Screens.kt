@@ -7,6 +7,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1411,6 +1412,27 @@ fun MoreScreen(app: AppState, nav: (Route) -> Unit) {
                     GroupDivider()
                 }
                 GroupRow("Reconnect", Icons.Filled.Refresh, divider = false, chevron = false) { scope.launch { app.reconnect() } }
+            }
+        }
+        if (!app.isTv) {
+            item {
+                Group("Player") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .toggleable(value = app.levelBars, role = androidx.compose.ui.semantics.Role.Switch) { app.toggleLevelBars() }
+                            .heightIn(min = 60.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Brightness and volume bars", fontSize = 16.sp)
+                            Text("Turn off if you keep touching them by accident.", fontSize = 12.sp, color = Muted)
+                        }
+                        androidx.compose.material3.Switch(checked = app.levelBars, onCheckedChange = null)
+                    }
+                }
             }
         }
         item { UpdateSection(app) }

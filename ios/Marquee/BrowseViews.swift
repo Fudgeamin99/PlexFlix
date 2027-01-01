@@ -273,6 +273,7 @@ struct StorageBar: View {
 }
 
 struct MoreView: View {
+    @AppStorage("levelBars") private var levelBars = true
     @EnvironmentObject var app: AppState
     @State private var connecting: String?
     @State private var sections: [PlexSection] = []
@@ -355,6 +356,13 @@ struct MoreView: View {
                     Label("Reconnect", systemImage: "arrow.clockwise")
                 }
                 .foregroundColor(.primary)
+            }
+            Section {
+                Toggle("Brightness and volume bars", isOn: $levelBars).tint(.brand)
+            } header: {
+                Text("Player")
+            } footer: {
+                Text("Turn off if you keep touching them by accident.")
             }
             UpdateSection()
             Section {

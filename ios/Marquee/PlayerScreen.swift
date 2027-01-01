@@ -56,6 +56,9 @@ final class PlayerModel: ObservableObject {
     @Published var scrubTime: Double = 0
     @Published private(set) var controlsVisible = true
     @Published var panel: Panel = .none
+    @Published private(set) var locked = false          // the screen ignores touches
+    @Published private(set) var unlockVisible = false   // the "Hold to unlock" button is showing
+    private var unlockTask: Task<Void, Never>?
     @Published private(set) var quality = Quality.all[0]
     @Published private(set) var episodes: [PlexItem] = []
     @Published private(set) var showSkipIntro = false
@@ -753,6 +756,35 @@ final class PlayerModel: ObservableObject {
         withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
     }
 
+    // MARK: Screen lock
+
+    func lock() {
+        locked = true
+        panel = .none
+        hideControls()
+        showUnlock()
+    }
+
+    func unlock() {
+        guard locked else { return }
+        locked = false
+        unlockTask?.cancel()
+        unlockVisible = false
+        poke()
+    }
+
+    /// Shows the unlock button, and hides it again after 3 seconds unless a finger is holding it.
+    func showUnlock(holding: Bool = false) {
+        unlockTask?.cancel()
+        if !unlockVisible { withAnimation(.easeOut(duration: 0.2)) { unlockVisible = true } }
+        guard !holding else { return }
+        unlockTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.3)) { self.unlockVisible = false }
+        }
+    }
+
     func open(_ p: Panel) {
         panel = p
         if p == .channels { refreshChannels() }
@@ -767,6 +799,7 @@ final class PlayerModel: ObservableObject {
     /// Shows the controls and restarts the 4-second auto-hide timer.
     func poke() {
         if isLive { captions = captionGroup?.options ?? [] }
+        guard !locked else { return }
         if !controlsVisible { withAnimation(.easeOut(duration: 0.2)) { controlsVisible = true } }
         hideTask?.cancel()
         hideTask = Task { [weak self] in
@@ -947,6 +980,7 @@ final class PlayerModel: ObservableObject {
             Task { await api.endLive(sessionPath: path, session: s) }
         }
         hideTask?.cancel()
+        unlockTask?.cancel()
         flickTask?.cancel()
         statsTask?.cancel()
         if let o = timeObserver { player.removeTimeObserver(o) }
@@ -1013,13 +1047,69 @@ struct SystemVolumeBridge: UIViewRepresentable {
     }
 }
 
-/// Netflix-style vertical level for brightness and volume: drag up or down anywhere on it.
+/// Covers the whole player while it is locked, so touches reach nothing underneath. Holding the button unlocks it.
+struct LockOverlay: View {
+    @ObservedObject var model: PlayerModel
+    @State private var holding = false
+    private let holdTime = 0.8
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture { model.showUnlock() }
+                .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { _ in model.showUnlock() })
+                .accessibilityElement()
+                .accessibilityLabel("Screen locked")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Unlocks the player")
+                .accessibilityAction { model.unlock() }
+
+            if model.unlockVisible {
+                VStack(spacing: 8) {
+                    ZStack {
+                        Circle().fill(Color.black.opacity(0.6))
+                        Circle().stroke(Color.white.opacity(0.25), lineWidth: 4)
+                        Circle()
+                            .trim(from: 0, to: holding ? 1 : 0)
+                            .stroke(Color.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .animation(.linear(duration: holding ? holdTime : 0.15), value: holding)
+                        Image(systemName: "lock.fill").font(.system(size: 22, weight: .semibold))
+                    }
+                    .frame(width: 64, height: 64)
+                    Text("Hold to unlock")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.6)))
+                }
+                .padding(12)
+                .contentShape(Rectangle())
+                .onLongPressGesture(minimumDuration: holdTime, maximumDistance: 40) {
+                    model.unlock()
+                } onPressingChanged: { pressing in
+                    holding = pressing
+                    if model.locked { model.showUnlock(holding: pressing) }
+                }
+                .padding(.bottom, 24)
+                .transition(.opacity)
+                .accessibilityHidden(true)   // the layer behind already offers Unlock
+            }
+        }
+    }
+}
+
+/// Netflix-style vertical level for brightness and volume: drag up or down anywhere on it. It moves from where it is
+/// rather than jumping to the finger, and only after a deliberate drag, so a tap or a brush against it changes nothing.
 struct VerticalLevel: View {
     let value: Double
     let icon: String
     let label: String
     let onChange: (Double) -> Void
     private let height: CGFloat = 150
+    @State private var drag: (touch: CGPoint, offset: CGFloat, value: Double)?
 
     var body: some View {
         VStack(spacing: 10) {
@@ -1029,9 +1119,14 @@ struct VerticalLevel: View {
             }
             .frame(width: 44, height: height)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { g in
-                onChange(Double(1 - g.location.y / height))
-            })
+            .gesture(DragGesture(minimumDistance: 20).onChanged { g in
+                let y = g.translation.height
+                guard let d = drag, d.touch == g.startLocation else {
+                    if abs(y) > abs(g.translation.width) { drag = (g.startLocation, y, value) }
+                    return
+                }
+                onChange(d.value - Double((y - d.offset) / height))
+            }.onEnded { _ in drag = nil })
             Image(systemName: icon).font(.system(size: 16, weight: .semibold))
         }
         .accessibilityElement()
@@ -1105,6 +1200,7 @@ struct PlayerScreen: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var model: PlayerModel
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("levelBars") private var levelBars = true
 
     var body: some View {
         ZStack {
@@ -1131,7 +1227,7 @@ struct PlayerScreen: View {
                 controls.transition(.opacity)
             }
 
-            actionButtons
+            if !model.locked { actionButtons }
 
             if model.showStats && model.panel == .none {
                 statsOverlay
@@ -1140,6 +1236,8 @@ struct PlayerScreen: View {
             if model.panel != .none {
                 panelView.transition(.move(edge: .trailing))
             }
+
+            if model.locked { LockOverlay(model: model) }
 
             if let e = model.error {
                 errorView(e)
@@ -1164,6 +1262,9 @@ struct PlayerScreen: View {
         }
         .onChange(of: model.finished) { done in
             if done { close() }
+        }
+        .onChange(of: model.error) { e in
+            if e != nil { model.unlock() }   // so the message can be closed
         }
         .animation(.easeOut(duration: 0.2), value: model.panel)
     }
@@ -1277,7 +1378,7 @@ struct PlayerScreen: View {
                 .simultaneousGesture(pinch)
                 .simultaneousGesture(channelSwipe)
 
-            if !model.showStats {
+            if !model.showStats && levelBars {
             HStack {
                 VerticalLevel(value: model.brightness, icon: "sun.max.fill", label: "Brightness") { model.setBrightness($0) }
                 Spacer()
@@ -1288,6 +1389,13 @@ struct PlayerScreen: View {
 
             VStack(spacing: 0) {
                 topBar
+                if model.portrait {
+                    // The top bar is full in portrait, so the lock goes just below it.
+                    HStack {
+                        Spacer()
+                        lockButton
+                    }
+                }
                 Spacer()
                 centerButtons
                 Spacer()
@@ -1334,6 +1442,7 @@ struct PlayerScreen: View {
                 Image(systemName: "info.circle").font(.title3).frame(width: 44, height: 44)
             }
             .accessibilityLabel("Stats for nerds")
+            if !model.portrait { lockButton }
             Button { model.togglePortrait() } label: {
                 Image(systemName: "rotate.right").font(.title3).frame(width: 44, height: 44)
             }
@@ -1346,6 +1455,13 @@ struct PlayerScreen: View {
             }
             AirPlayButton().frame(width: 44, height: 44)
         }
+    }
+
+    private var lockButton: some View {
+        Button { model.lock() } label: {
+            Image(systemName: "lock").font(.title3).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Lock the screen")
     }
 
     /// Direct Play white, Direct Stream blue, Transcode amber: what the server is doing, at a glance.

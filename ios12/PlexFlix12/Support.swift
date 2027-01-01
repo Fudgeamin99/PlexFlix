@@ -190,6 +190,10 @@ enum Icon {
         c.stroke()
         lines(s, [[(12, 11), (12, 16.5)], [(12, 7.5), (12, 7.6)]])
     }
+    static let lock = draw(24) { s in
+        fillShape(s, [(5, 10.5), (19, 10.5), (19, 21), (5, 21)])
+        lines(s, [[(8, 10.5), (8, 7), (9.5, 4.3), (12, 3.3), (14.5, 4.3), (16, 7), (16, 10.5)]])
+    }
     static let star = draw(24) { lines($0, width: 1.8, [starPoints], closed: true) }
     static let starFilled = draw(24) { fillShape($0, starPoints) }
     private static let starPoints: [(CGFloat, CGFloat)] = (0..<10).map { i in

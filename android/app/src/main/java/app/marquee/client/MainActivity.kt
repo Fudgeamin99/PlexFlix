@@ -84,6 +84,13 @@ class MainActivity : ComponentActivity() {
         if (isInPictureInPictureMode) app.nowPlaying = null
     }
 
+    /** With the player locked, a knock on the volume buttons does nothing. */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val volumeKey = event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
+        if (volumeKey && app.playerLocked && !app.inPip) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = this.app

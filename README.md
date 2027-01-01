@@ -1,6 +1,6 @@
 # PlexFlix
 
-An unofficial, Netflix-style client for your Plex Media Server: Home rows, Continue Watching, Live TV, downloads, and a full-screen player with brightness and volume sliders, portrait mode, a mini player and stats for nerds.
+An unofficial, Netflix-style client for your Plex Media Server: Home rows, Continue Watching, Live TV, downloads, and a full-screen player with brightness and volume sliders, a screen lock against accidental touches, portrait mode, a mini player and stats for nerds.
 
 | Platform | Folder | How to install |
 |---|---|---|
